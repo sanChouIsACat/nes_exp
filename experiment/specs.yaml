@@ -1,0 +1,19 @@
+# Device specifications. All bandwidths are Mbps and are per node direction;
+# a directed edge u->v gets min(u.up_mbps, v.down_mbps), used by both the optimizer and tc.
+charger_specs:          # E
+  - {id: e1, cpu: 4, memory_gb: 8, up_mbps: 100, down_mbps: 200}
+  - {id: e2, cpu: 2, memory_gb: 4, up_mbps: 50, down_mbps: 100}
+car_specs:              # F
+  - {id: f1, cpu: 2, memory_gb: 4, up_mbps: 20, down_mbps: 50}
+  - {id: f2, cpu: 1, memory_gb: 2, up_mbps: 10, down_mbps: 20}
+edge_spec: {cpu: 8, memory_gb: 16, up_mbps: 1000, down_mbps: 1000}      # G
+cloud_spec: {cpu: 16, memory_gb: 32, up_mbps: 10000, down_mbps: 10000}  # H
+
+# Placement attributes.
+alpha:
+  charger: 1.0
+  car: 0.1
+  edge: 1.0
+  cloud: 1.0
+# NES capacity mapping (Q14): threads = cpu cores, buffer memory = fraction * RAM.
+capacity_memory_fraction: 0.5

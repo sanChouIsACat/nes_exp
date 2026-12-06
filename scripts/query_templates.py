@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+
+#    https://www.apache.org/licenses/LICENSE-2.0
+
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""SQL templates from the experiment description (8.1-8.7) and their instance assembler.
+
+Every template is a function from selected sources to (SQL, sink schema). `assemble()` implements the interface the
+user asked for: template name + instance count I in, a list of concrete queries out. The variable-picking part is
+here (random charger or charger pair, seeded); the string substitution is the template body.
+
+The SQL shapes were validated against `nes-repl-embedded`:
+  * window units must be MINUTES/HOURS/DAYS (not MIN);
+  * GROUP BY needs a window;
+  * the comparison template must JOIN the two aggregated windows and use HAVING (WHERE after JOIN does not parse,
+    and arithmetic in the JOIN condition does not parse);
+  * the window `start` column is NOT NULL, so the sink declares `UINT64 NOT NULL`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import random
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+EXP_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_QUERIES = EXP_ROOT / "experiment" / "queries.yaml"
+
+# Series source schema produced by the loader/replay container.
+SERIES_SCHEMA: tuple[tuple[str, str], ...] = (
+    ("ts", "UINT64"),
+    ("charger_id", "VARSIZED"),
+    ("session_id", "VARSIZED"),
+    ("current_a", "FLOAT64"),
+    ("pilot_a", "FLOAT64"),
+    ("current_ma", "FLOAT64"),
+    ("pilot_ma", "FLOAT64"),
+    ("energy_kwh", "FLOAT64"),
+)
+
+
+@dataclass(frozen=True)
+class AssembledQuery:
+    template: str
+    instance: int
+    sources: tuple[str, ...]
+    sql: str
+    sink_schema: tuple[tuple[str, str], ...]
+    sink_topic: str
+
+    def to_dict(self) -> dict:
+        return {
+            "template": self.template,
+            "instance": self.instance,
+            "sources": list(self.sources),
+            "sql": self.sql.strip(),
+            "sink_schema": [{"name": name, "type": type_name} for name, type_name in self.sink_schema],
+            "sink_topic": self.sink_topic,
+        }
+
+
+def _source(charger: str) -> str:
+    return f"series_{charger}"
+
+
+def agg_current(window_minutes: int):
+    def build(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+        return (
+            f"SELECT SUM(current_a) AS sum_current_a FROM {source} "
+            f"WINDOW TUMBLING(ts, SIZE {window_minutes} MINUTES) INTO {{sink}};",
+            (("sum_current_a", "FLOAT64"),),
+        )
+
+    return build
+
+
+def session_total(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        "SELECT session_id, MAX(energy_kwh) AS total_energy FROM {source} "
+        "WHERE charger_id = '{charger}' GROUP BY session_id "
+        "WINDOW TUMBLING(ts, SIZE 15 DAYS) INTO {{sink}};",
+        (("session_id", "VARSIZED"), ("total_energy", "FLOAT64")),
+    )
+
+
+def compare_20m(source_a: str, source_b: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        "SELECT start_a, suma, sumb FROM "
+        f"(SELECT start AS start_a, SUM(current_a) AS suma FROM {source_a} "
+        "WINDOW TUMBLING(ts, SIZE 20 MINUTES)) "
+        "INNER JOIN "
+        f"(SELECT start AS start_b, SUM(current_a) AS sumb FROM {source_b} "
+        "WINDOW TUMBLING(ts, SIZE 20 MINUTES)) "
+        "ON start_a = start_b "
+        "WINDOW TUMBLING(start_a, start_b, SIZE 20 MINUTES) "
+        "HAVING suma > sumb + 200 INTO {{sink}};",
+        (("start_a", "UINT64 NOT NULL"), ("suma", "FLOAT64"), ("sumb", "FLOAT64")),
+    )
+
+
+def normalize_ma(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        f"SELECT pilot_ma / 1000.0 AS pilot_a FROM {source} INTO {{sink}};",
+        (("pilot_a", "FLOAT64"),),
+    )
+
+
+def filter_low_current(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    columns = ", ".join(name for name, _ in SERIES_SCHEMA)
+    return (
+        f"SELECT {columns} FROM {source} WHERE current_ma < 100 INTO {{sink}};",
+        SERIES_SCHEMA,
+    )
+
+
+TEMPLATES = {
+    "agg_current_5m": ("agg", 5),
+    "agg_current_10m": ("agg", 10),
+    "agg_current_20m": ("agg", 20),
+    "session_total": ("single", None),
+    "compare_20m": ("pair", None),
+    "normalize_ma": ("single", None),
+    "filter_low_current": ("single", None),
+}
+
+
+def _window_template(name: str):
+    kind, minutes = TEMPLATES[name]
+    if kind == "agg":
+        return agg_current(minutes)
+    if name == "normalize_ma":
+        return normalize_ma
+    if name == "filter_low_current":
+        return filter_low_current
+    if name == "session_total":
+        return session_total
+    return None
+
+
+def assemble(template: str, count: int, chargers: list[str], seed: int, instance_offset: int = 0) -> list[AssembledQuery]:
+    """Assembles `count` concrete queries of one template over the given chargers (random, seeded)."""
+    if template not in TEMPLATES:
+        raise ValueError(f"unknown template {template!r}; known: {sorted(TEMPLATES)}")
+    if count < 1:
+        raise ValueError("count must be positive")
+    if not chargers:
+        raise ValueError("no chargers to pick sources from")
+    rng = random.Random(f"{seed}:{template}")
+    kind, _ = TEMPLATES[template]
+    queries: list[AssembledQuery] = []
+
+    if kind == "pair":
+        pairs = list(itertools.permutations(chargers, 2))
+        if not pairs:
+            raise ValueError("compare_20m needs at least two chargers")
+        if count <= len(pairs):
+            picks = rng.sample(pairs, count)
+        else:
+            picks = [pairs[rng.randrange(len(pairs))] for _ in range(count)]
+        for offset, (a, b) in enumerate(picks):
+            instance = instance_offset + offset
+            sql, schema = compare_20m(_source(a), _source(b))
+            sql = sql.replace("{sink}", f"sink_{template}_{instance}")
+            queries.append(
+                AssembledQuery(template, instance, (a, b), sql, schema, f"{template}_{instance}")
+            )
+        return queries
+
+    if count <= len(chargers):
+        picks = rng.sample(chargers, count)
+    else:
+        picks = [chargers[rng.randrange(len(chargers))] for _ in range(count)]
+    for offset, charger in enumerate(picks):
+        instance = instance_offset + offset
+        sink = f"sink_{template}_{instance}"
+        if template == "session_total":
+            sql, schema = session_total(_source(charger))
+            sql = sql.replace("{charger}", charger).replace("{sink}", sink)
+        else:
+            sql, schema = _window_template(template)(_source(charger))
+            sql = sql.replace("{sink}", sink)
+        queries.append(AssembledQuery(template, instance, (charger,), sql, schema, f"{template}_{instance}"))
+    return queries
+
+
+def load_groups(path: Path = DEFAULT_QUERIES) -> tuple[int, list[dict]]:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return int(raw.get("seed", 1)), raw.get("groups", [])
+
+
+def assemble_all(chargers: list[str], path: Path = DEFAULT_QUERIES) -> list[AssembledQuery]:
+    seed, groups = load_groups(path)
+    result: list[AssembledQuery] = []
+    for group in groups:
+        result.extend(assemble(str(group["template"]), int(group["count"]), chargers, seed))
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--queries", type=Path, default=DEFAULT_QUERIES)
+    parser.add_argument("--chargers", required=True, help="comma separated charger names, e.g. charger_1,charger_2")
+    args = parser.parse_args(argv)
+    queries = assemble_all([name.strip() for name in args.chargers.split(",") if name.strip()], args.queries)
+    print(json.dumps([query.to_dict() for query in queries], indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

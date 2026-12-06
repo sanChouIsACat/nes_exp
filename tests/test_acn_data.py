@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+
+#    https://www.apache.org/licenses/LICENSE-2.0
+
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Checks the ACN static parser, station binding and window slicing on synthetic files."""
+
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import gzip
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import acn_data
+
+HEADER = ["", "Charging Current (A)", "Actual Pilot (A)", "Voltage (V)", "Charging State", "Energy Delivered (kWh)", "Power (kW)"]
+
+
+def write_session(path: Path, start: dt.datetime, minutes: int) -> None:
+    rows = [HEADER]
+    for index in range(minutes * 15):  # 4 s cadence
+        moment = start + dt.timedelta(seconds=4 * index)
+        rows.append([moment.isoformat(), str(10.0 + index * 0.1), "20.0", "210.0", "ADAPTIVE", str(index * 0.01), "1.0"])
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as stream:
+        csv.writer(stream).writerows(rows)
+
+
+class AcnDataTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.start = dt.datetime(2019, 10, 1, tzinfo=dt.timezone.utc)
+        write_session(self.root / "1-2-3-4-2019-10-01T00-00-00-000000.csv.gz", self.start, 10)
+        write_session(self.root / "5-6-7-8-2019-10-01T00-00-00-000000.csv.gz", self.start + dt.timedelta(minutes=5), 10)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_parse_file_name(self) -> None:
+        station, session, start = acn_data.parse_file_name(self.root / "1-2-3-4-2019-10-01T00-00-00-000000.csv.gz")
+        self.assertEqual(station, "1-2-3-4")
+        self.assertEqual(session, "1-2-3-4-2019-10-01T00-00-00-000000")
+        self.assertEqual(start, self.start)
+
+    def test_read_session_converts_units(self) -> None:
+        rows = acn_data.read_session(self.root / "1-2-3-4-2019-10-01T00-00-00-000000.csv.gz")
+        self.assertEqual(rows[0]["current_a"], 10.0)
+        self.assertEqual(rows[-1]["ts_ms"] - rows[0]["ts_ms"], 4 * 1000 * (10 * 15 - 1))
+
+    def test_binding_is_sorted_and_cyclic(self) -> None:
+        binding = acn_data.bind_stations(["5-6-7-8", "1-2-3-4"], 3)
+        self.assertEqual(binding, {"charger_1": "1-2-3-4", "charger_2": "5-6-7-8", "charger_3": "1-2-3-4"})
+
+    def test_prepare_slices_and_writes_streams(self) -> None:
+        out = self.root / "out"
+        end = self.start + dt.timedelta(minutes=8)
+        manifest = acn_data.prepare(sorted(self.root.glob("*.csv.gz")), out, 2, self.start, end, "caltech", "Folder", force=True)
+        self.assertEqual(manifest["stations"], 2)
+        self.assertEqual(set(manifest["binding"].values()), {"1-2-3-4", "5-6-7-8"})
+        # Only the first 8 minutes are kept; each file has 4 s sampling.
+        self.assertTrue((out / "series" / "charger_1.csv").is_file())
+        self.assertTrue((out / "sessions" / "charger_1.csv").is_file())
+        with (out / "series" / "charger_1.csv").open(encoding="utf-8") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertGreater(len(rows), 0)
+        self.assertTrue(all(int(row["ts"]) < acn_data._to_ms(end) for row in rows))
+        self.assertAlmostEqual(float(rows[0]["current_ma"]), float(rows[0]["current_a"]) * 1000.0)
+        with (out / "sessions" / "charger_1.csv").open(encoding="utf-8") as stream:
+            sessions = list(csv.DictReader(stream))
+        self.assertGreaterEqual(len(sessions), 1)
+        self.assertIn("total_kwh", sessions[0])
+
+    def test_manifest_is_reused(self) -> None:
+        out = self.root / "out"
+        end = self.start + dt.timedelta(minutes=30)
+        first = acn_data.prepare(sorted(self.root.glob("*.csv.gz")), out, 2, self.start, end, "caltech", "Folder", force=True)
+        # Remove the inputs: a cached manifest must still be returned.
+        for path in self.root.glob("*.csv.gz"):
+            path.unlink()
+        second = acn_data.prepare([], out, 2, self.start, end, "caltech", "Folder", force=False)
+        self.assertEqual(first, second)
+
+
+if __name__ == "__main__":
+    unittest.main()

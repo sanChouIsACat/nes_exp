@@ -2,3 +2,5 @@ generated/
 artifacts/
 __pycache__/
 .deps/
+.replay-deps/
+docker/replay-deps/
