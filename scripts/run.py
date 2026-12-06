@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+
+#    https://www.apache.org/licenses/LICENSE-2.0
+
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Runs one experiment against a prepared environment and verifies the result.
+
+The runner only exercises the system: it starts an MQTT subscriber for the graph's sink topics, submits the generated
+query through `nes-cli`, publishes input messages at the configured rate, stops the query, and checks that
+  - the sink actually received values,
+  - the spool contains node/pipeline/task/placement/payment records,
+  - the coordinator records and the worker records carry the same query id,
+  - the temporary worker was paid and no record was dropped,
+and writes `artifacts/report.json` plus the collected logs.
+
+Usage:
+    run.py [--duration SECONDS] [--rate MESSAGES_PER_SECOND]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+import tempfile
+import time
+
+import cluster as cluster_definition
+import lib
+import sls
+
+SCRIPT = "run"
+SUBSCRIBER = "nes-exp-subscriber"
+PUBLISHER = "nes-exp-publisher"
+CLI = "nes-exp-cli"
+QUERY_ID_PATTERN = re.compile(r"^[a-z]+_[a-z]+_\d+$")
+
+
+def require_environment(config: lib.Config, cluster) -> None:
+    names = [f"nes-exp-{worker.name}" for worker in cluster.workers] + [config.runtime.broker_container]
+    missing = [name for name in names if lib.container_state(name) != "running"]
+    if missing:
+        raise SystemExit(f"environment is not up (missing {missing}); run env.py up first")
+
+
+def start_subscriber(config: lib.Config, topics: list[str]) -> None:
+    lib.remove_container(SUBSCRIBER)
+    arguments = ["run", "-d", "--name", SUBSCRIBER, "--network", config.runtime.network, "eclipse-mosquitto:2"]
+    arguments += ["mosquitto_sub", "-h", config.runtime.broker_host]
+    for topic in topics:
+        arguments += ["-t", topic]
+    arguments.append("-v")
+    lib.docker(*arguments, capture=True)
+    lib.log(SCRIPT, f"subscribed to {', '.join(topics)}")
+
+
+def start_publisher(config: lib.Config, rate: float, topics: list[str]) -> None:
+    lib.remove_container(PUBLISHER)
+    interval = 1.0 / rate if rate > 0 else 1.0
+    publishes = "; ".join(
+        f"mosquitto_pub -h {config.runtime.broker_host} -t {topic} -m {config.workload.publish_value} -q 1"
+        for topic in topics
+    )
+    script = f"while true; do {publishes}; sleep {interval:.3f}; done"
+    lib.docker(
+        "run",
+        "-d",
+        "--name",
+        PUBLISHER,
+        "--network",
+        config.runtime.network,
+        "eclipse-mosquitto:2",
+        "sh",
+        "-c",
+        script,
+        capture=True,
+    )
+    lib.log(SCRIPT, f"publishing {rate:g} msg/s to {', '.join(topics)}")
+
+
+def cli_home(config: lib.Config) -> str:
+    """The CLI stores the submitted query's id under $HOME/.local/state; keep it so `stop` can find it."""
+    home = config.artifacts_dir / "cli-home"
+    home.mkdir(parents=True, exist_ok=True)
+    return str(home)
+
+
+def submit_query(config: lib.Config) -> tuple[str, str]:
+    experiment_id = lib.read_experiment_id(config)
+    lib.remove_container(CLI)
+    result = lib.docker(
+        "run",
+        "--name",
+        CLI,
+        "--network",
+        config.runtime.network,
+        "-u",
+        f"{config.uid}:{config.gid}",
+        "-e",
+        f"HOME={cli_home(config)}",
+        "-v",
+        f"{cli_home(config)}:{cli_home(config)}",
+        "-e",
+        f"ALIYUN_LOGTAIL_USER_ID={config.sls.account_id}",
+        "-e",
+        f"ALIYUN_LOGTAIL_USER_DEFINED_ID={config.coordinator.logtail_user_defined_id}",
+        "-e",
+        f"ALIYUN_LOGTAIL_CONFIG=/etc/ilogtail/conf/{config.sls.region}-internet/ilogtail_config.json",
+        "-e",
+        "LOGTAIL_FLUSH_SECONDS=15",
+        "-e",
+        f"EXPERIMENT_ID={experiment_id}",
+        "-e",
+        f"NODE_ID={config.coordinator.node_id}",
+        "-w",
+        "/tmp",
+        "-v",
+        f"{config.topology_file}:/gen/topology.yaml:ro",
+        "-v",
+        f"{config.spool_dir / 'coordinator'}:/var/log/nes-experiments/coordinator",
+        "--entrypoint",
+        "/opt/nes/bin/worker-entrypoint.sh",
+        config.runtime.runtime_image,
+        "/opt/nes/bin/nes-cli",
+        "-t",
+        "/gen/topology.yaml",
+        "start",
+        capture=True,
+    )
+    output = (result.stdout or "") + (result.stderr or "")
+    query_id = ""
+    for line in reversed(output.strip().splitlines()):
+        if QUERY_ID_PATTERN.match(line.strip()):
+            query_id = line.strip()
+            break
+    if not query_id:
+        raise SystemExit(f"could not read the query id from nes-cli:\n{output[-2000:]}")
+    lib.log(SCRIPT, f"query {query_id} started")
+    return query_id, output
+
+
+def stop_query(config: lib.Config, query_id: str) -> None:
+    # The stop invocation must not touch the experiment spool (it would create another node record there).
+    scratch = tempfile.mkdtemp(prefix="nes-exp-stop-")
+    lib.docker(
+        "run",
+        "--rm",
+        "--network",
+        config.runtime.network,
+        "-u",
+        f"{config.uid}:{config.gid}",
+        "-e",
+        "HOME=/tmp",
+        "-w",
+        "/tmp",
+        "--entrypoint",
+        "/opt/nes/bin/nes-cli",
+        "-e",
+        f"HOME={cli_home(config)}",
+        "-v",
+        f"{cli_home(config)}:{cli_home(config)}",
+        "-v",
+        f"{config.topology_file}:/gen/topology.yaml:ro",
+        "-v",
+        f"{scratch}:/var/log/nes-experiments",
+        config.runtime.runtime_image,
+        "-t",
+        "/gen/topology.yaml",
+        "stop",
+        query_id,
+        check=False,
+    )
+    shutil.rmtree(scratch, ignore_errors=True)
+
+
+def collect_logs(config: lib.Config, query_output: str, cluster) -> dict[str, str]:
+    logs = {"cli": query_output}
+    for name in (SUBSCRIBER, PUBLISHER):
+        result = lib.docker("logs", name, check=False, capture=True)
+        logs[name] = (result.stdout or "") + (result.stderr or "")
+        lib.remove_container(name)
+    for worker in cluster.workers:
+        result = lib.docker("logs", f"nes-exp-{worker.name}", check=False, capture=True)
+        logs[worker.name] = (result.stdout or "") + (result.stderr or "")
+    return logs
+
+
+def count_sink_messages(subscriber_log: str, topics: list[str]) -> int:
+    """Counts non-empty payloads; the CSV sink also emits an empty marker message."""
+    count = 0
+    for line in subscriber_log.splitlines():
+        topic = next((candidate for candidate in topics if line.startswith(candidate + " ")), None)
+        if topic is None:
+            continue
+        payload = line[len(topic):].strip()
+        if payload and payload != "(null)":
+            count += 1
+    return count
+
+
+def summarize(config: lib.Config) -> dict:
+    """Runs the repository summarizer on the spool (stdlib only, so the host python is enough)."""
+    script = config.repo / "scripts" / "experiments" / "summarize_spool.py"
+    if not script.is_file():
+        lib.log(SCRIPT, f"summarizer not found at {script}, skipping the summary")
+        return {}
+    target = config.artifacts_dir / "summary.json"
+    lib.run([sys.executable, str(script), "--spool", str(config.spool_dir), "--format", "json", "--out", str(target)], check=False)
+    return json.loads(target.read_text(encoding="utf-8")) if target.is_file() else {}
+
+
+def spool_counts(config: lib.Config) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for path in sorted(config.spool_dir.glob("*/*.jsonl")):
+        with path.open(encoding="utf-8") as stream:
+            counts[f"{path.parent.name}/{path.stem}"] = sum(1 for line in stream if line.strip())
+    return counts
+
+
+def paid_temporary_workers(summary: dict) -> set[str]:
+    """Workers that were actually allocated compute; a zero-allocation payment row is a record, not a payment."""
+    return {
+        entry["worker"]
+        for entry in summary.get("payments", {}).values() or []
+        if entry.get("allocated_compute", 0) > 0
+    }
+
+
+def verify(config: lib.Config, query_id: str, sink_messages: int, summary: dict, counts: dict[str, int], cluster) -> list[dict]:
+    def check(name: str, ok: bool, detail: str) -> dict:
+        return {"name": name, "ok": bool(ok), "detail": detail}
+
+    total = lambda prefix: sum(value for key, value in counts.items() if key.endswith(prefix))  # noqa: E731
+    tasks = total("/task")
+    pipelines = total("/pipeline")
+    placements = total("/placement")
+    payments = total("/payment")
+    nodes = total("/node")
+
+    expected_nodes = len(cluster.workers) + 1  # + coordinator
+    temporary_workers = {f"{worker.name}:8080" for worker in cluster.workers if worker.node_kind == "TEMPORARY"}
+
+    task_queries = {entry["query"] for entry in summary.get("tasks", {}).values() or []}
+    placement_queries = {entry["query"] for entry in summary.get("placement", {}).values() or []}
+    paid_workers = paid_temporary_workers(summary)
+    losses = sum(entry.get("dropped", 0) for entry in summary.get("losses", {}).values() or [])
+
+    return [
+        check("sink-received-values", sink_messages > 0, f"{sink_messages} non-empty MQTT messages on the sink topic"),
+        check("spool-task-records", tasks > 0, f"{tasks} task records"),
+        check("spool-pipeline-records", pipelines >= len(cluster.workers), f"{pipelines} pipeline records"),
+        check("spool-placement-records", placements > 0, f"{placements} placement phase records"),
+        check("spool-payment-records", payments > 0, f"{payments} payment records"),
+        check("spool-node-records", nodes >= expected_nodes, f"{nodes} node records ({len(cluster.workers)} workers + coordinator)"),
+        check("query-id-joins", query_id in task_queries and query_id in placement_queries, f"tasks={sorted(task_queries)} placement={sorted(placement_queries)}"),
+        check(
+            "temporary-worker-paid",
+            bool(paid_workers & temporary_workers),
+            f"paid workers={sorted(paid_workers)} temporary={sorted(temporary_workers)}",
+        ),
+        check("no-dropped-records", losses == 0, f"{losses} dropped records"),
+    ]
+
+
+def run(config: lib.Config, duration: float, rate: float) -> dict:
+    cluster = cluster_definition.build_cluster().validate()
+    require_environment(config, cluster)
+    lib.ensure_directories(config)
+    (config.spool_dir / "coordinator").mkdir(parents=True, exist_ok=True)
+
+    experiment_id = lib.read_experiment_id(config)
+    started_at = int(time.time()) - 600
+    input_topics = cluster.input_topics()
+    output_topics = cluster.output_topics()
+    start_subscriber(config, output_topics)
+    query_id, query_output = submit_query(config)
+    start_publisher(config, rate, input_topics)
+
+    lib.log(SCRIPT, f"running for {duration:g}s")
+    time.sleep(duration)
+
+    stop_query(config, query_id)
+    time.sleep(6.0)
+
+    sls_result = {"ok": False, "records": 0, "counts": {}, "queryIdRecords": 0}
+    if config.sls.enabled:
+        sls_result = sls.verify(config, query_id, experiment_id, started_at)
+
+    logs = collect_logs(config, query_output, cluster)
+    for name, content in logs.items():
+        (config.artifacts_dir / f"{name}.log").write_text(content, encoding="utf-8")
+
+    sink_messages = count_sink_messages(logs[SUBSCRIBER], output_topics)
+    summary = summarize(config)
+    counts = spool_counts(config)
+    checks = verify(config, query_id, sink_messages, summary, counts, cluster)
+    checks.append(
+        {
+            "name": "sls-logs-present",
+            "ok": sls_result["ok"],
+            "detail": f"{sls_result['records']} records in SLS, {sls_result['queryIdRecords']} for this query, types={sls_result['counts']}",
+        }
+    )
+
+    report = {
+        "experimentId": experiment_id,
+        "queryId": query_id,
+        "durationSeconds": duration,
+        "publishRate": rate,
+        "sinkMessages": sink_messages,
+        "spoolCounts": counts,
+        "sls": sls_result,
+        "checks": checks,
+        "ok": all(entry["ok"] for entry in checks),
+    }
+    report_file = config.artifacts_dir / "report.json"
+    report_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    print()
+    for entry in checks:
+        print(f"  {'PASS' if entry['ok'] else 'FAIL'}  {entry['name']:28s} {entry['detail']}")
+    print(f"\nreport: {report_file}")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--duration", type=float, help="seconds to run the query (default: Workload.duration_seconds)")
+    parser.add_argument("--rate", type=float, help="messages per second (default: Workload.publish_rate)")
+    parser.add_argument("--nes-repo", help="path to the NES checkout (for the spool summarizer)")
+    args = parser.parse_args(argv)
+
+    config = lib.load_config(args.nes_repo)
+    duration = args.duration if args.duration is not None else config.workload.duration_seconds
+    rate = args.rate if args.rate is not None else config.workload.publish_rate
+
+    report = run(config, duration, rate)
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

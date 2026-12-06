@@ -1,0 +1,4 @@
+generated/
+artifacts/
+__pycache__/
+.deps/
