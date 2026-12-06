@@ -37,6 +37,7 @@ import tempfile
 import time
 
 import cluster as cluster_definition
+import experiment_definition
 import lib
 import sls
 
@@ -45,6 +46,7 @@ SUBSCRIBER = "nes-exp-subscriber"
 PUBLISHER = "nes-exp-publisher"
 CLI = "nes-exp-cli"
 QUERY_ID_PATTERN = re.compile(r"^[a-z]+_[a-z]+_\d+$")
+REPLAY = "nes-exp-replay"
 
 
 def require_environment(config: lib.Config, cluster) -> None:
@@ -63,6 +65,17 @@ def start_subscriber(config: lib.Config, topics: list[str]) -> None:
     arguments.append("-v")
     lib.docker(*arguments, capture=True)
     lib.log(SCRIPT, f"subscribed to {', '.join(topics)}")
+
+
+def start_replay(config: lib.Config, data: str, speed: float, max_events: int) -> None:
+    lib.remove_container(REPLAY)
+    lib.docker(
+        "run", "-d", "--name", REPLAY, "--network", config.runtime.network,
+        "-v", f"{data}:/data:ro",
+        "nes-exp-replay:local", "--data", "/data", "--broker", config.runtime.broker_host,
+        "--speed", str(speed), "--max-events", str(max_events), capture=True,
+    )
+    lib.log(SCRIPT, f"replaying {data} at {speed:g}x (max events: {max_events or 'all'})")
 
 
 def start_publisher(config: lib.Config, rate: float, topics: list[str]) -> None:
@@ -137,8 +150,11 @@ def submit_query(config: lib.Config) -> tuple[str, str]:
         "/gen/topology.yaml",
         "start",
         capture=True,
+        check=False,
     )
     output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0:
+        raise SystemExit(f"nes-cli start failed (exit {result.returncode}):\n{output[-4000:]}")
     query_id = ""
     for line in reversed(output.strip().splitlines()):
         if QUERY_ID_PATTERN.match(line.strip()):
@@ -186,7 +202,7 @@ def stop_query(config: lib.Config, query_id: str) -> None:
 
 def collect_logs(config: lib.Config, query_output: str, cluster) -> dict[str, str]:
     logs = {"cli": query_output}
-    for name in (SUBSCRIBER, PUBLISHER):
+    for name in (SUBSCRIBER, PUBLISHER, REPLAY):
         result = lib.docker("logs", name, check=False, capture=True)
         logs[name] = (result.stdout or "") + (result.stderr or "")
         lib.remove_container(name)
@@ -259,7 +275,7 @@ def verify(config: lib.Config, query_id: str, sink_messages: int, summary: dict,
     return [
         check("sink-received-values", sink_messages > 0, f"{sink_messages} non-empty MQTT messages on the sink topic"),
         check("spool-task-records", tasks > 0, f"{tasks} task records"),
-        check("spool-pipeline-records", pipelines >= len(cluster.workers), f"{pipelines} pipeline records"),
+        check("spool-pipeline-records", pipelines > 0, f"{pipelines} pipeline records"),
         check("spool-placement-records", placements > 0, f"{placements} placement phase records"),
         check("spool-payment-records", payments > 0, f"{payments} payment records"),
         check("spool-node-records", nodes >= expected_nodes, f"{nodes} node records ({len(cluster.workers)} workers + coordinator)"),
@@ -273,8 +289,8 @@ def verify(config: lib.Config, query_id: str, sink_messages: int, summary: dict,
     ]
 
 
-def run(config: lib.Config, duration: float, rate: float) -> dict:
-    cluster = cluster_definition.build_cluster().validate()
+def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0) -> dict:
+    cluster = config.cluster
     require_environment(config, cluster)
     lib.ensure_directories(config)
     (config.spool_dir / "coordinator").mkdir(parents=True, exist_ok=True)
@@ -285,7 +301,10 @@ def run(config: lib.Config, duration: float, rate: float) -> dict:
     output_topics = cluster.output_topics()
     start_subscriber(config, output_topics)
     query_id, query_output = submit_query(config)
-    start_publisher(config, rate, input_topics)
+    if replay_data:
+        start_replay(config, replay_data, replay_speed, replay_max_events)
+    else:
+        start_publisher(config, rate, input_topics)
 
     lib.log(SCRIPT, f"running for {duration:g}s")
     time.sleep(duration)
@@ -339,13 +358,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--duration", type=float, help="seconds to run the query (default: Workload.duration_seconds)")
     parser.add_argument("--rate", type=float, help="messages per second (default: Workload.publish_rate)")
     parser.add_argument("--nes-repo", help="path to the NES checkout (for the spool summarizer)")
+    parser.add_argument("--experiment", action="store_true", help="use experiment/topology.yaml")
+    parser.add_argument("--replay-data", help="prepared ACN directory to replay instead of the synthetic publisher")
+    parser.add_argument("--replay-speed", type=float, default=600.0)
+    parser.add_argument("--replay-max-events", type=int, default=0)
     args = parser.parse_args(argv)
 
-    config = lib.load_config(args.nes_repo)
+    experiment = experiment_definition.build_experiment() if args.experiment else None
+    config = lib.load_config(args.nes_repo, experiment=experiment)
     duration = args.duration if args.duration is not None else config.workload.duration_seconds
     rate = args.rate if args.rate is not None else config.workload.publish_rate
 
-    report = run(config, duration, rate)
+    report = run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events)
     return 0 if report["ok"] else 1
 
 

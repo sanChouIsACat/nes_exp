@@ -121,7 +121,8 @@ class Link:
 class Cluster:
     workers: tuple[Worker, ...]
     links: tuple[Link, ...]
-    query: str
+    query: str = ""
+    queries: tuple[str, ...] = ()
     optimizer: dict = field(
         default_factory=lambda: {
             "placement_strategy": "MGPA",
@@ -130,6 +131,10 @@ class Cluster:
             "bid_step": 0.1,
         }
     )
+
+    def all_queries(self) -> tuple[str, ...]:
+        """The query list (or the single legacy `query`)."""
+        return self.queries or ((self.query,) if self.query else ())
 
     def by_name(self) -> dict[str, Worker]:
         return {worker.name: worker for worker in self.workers}

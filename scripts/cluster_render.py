@@ -94,8 +94,10 @@ def render_topology(config: "lib.Config") -> dict:
         "drain_interval_ms": coordinator.drain_interval_ms,
     }
 
+    queries = cluster.all_queries()
+    query_field = queries[0].strip() + "\n" if len(queries) == 1 else [query.strip() + "\n" for query in queries]
     return {
-        "query": cluster.query.strip() + "\n",
+        "query": query_field,
         "sinks": sinks,
         "logical": logical,
         "physical": physical,

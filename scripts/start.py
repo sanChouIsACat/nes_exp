@@ -33,6 +33,7 @@ import sys
 import build
 import cleanup
 import env
+import experiment_definition
 import lib
 import run as runner
 
@@ -66,7 +67,7 @@ def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
     lib.log(SCRIPT, "stage 3/3: run")
     duration = args.duration if args.duration is not None else config.workload.duration_seconds
     rate = args.rate if args.rate is not None else config.workload.publish_rate
-    return runner.run(config, duration, rate)
+    return runner.run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -78,9 +79,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=8, help="parallel compile jobs")
     parser.add_argument("--experiment-id", help="experiment id (default: exp-<UTC timestamp>)")
     parser.add_argument("--nes-repo", help="path to the NES checkout to build")
+    parser.add_argument("--experiment", action="store_true", help="use experiment/topology.yaml")
+    parser.add_argument("--replay-data", help="prepared ACN directory to replay")
+    parser.add_argument("--replay-speed", type=float, default=600.0)
+    parser.add_argument("--replay-max-events", type=int, default=0)
     args = parser.parse_args(argv)
 
-    config = lib.load_config(args.nes_repo)
+    experiment = experiment_definition.build_experiment() if args.experiment else None
+    config = lib.load_config(args.nes_repo, experiment=experiment)
     install_signal_handlers()
 
     exit_code = 1

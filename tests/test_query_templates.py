@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import query_templates as templates
 
-CHARGERS = ["charger_1", "charger_2", "charger_3"]
+CHARGERS = ["charger-1", "charger-2", "charger-3"]
 
 
 class AssemblerTest(unittest.TestCase):

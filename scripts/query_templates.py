@@ -49,7 +49,9 @@ SERIES_SCHEMA: tuple[tuple[str, str], ...] = (
     ("pilot_a", "FLOAT64"),
     ("current_ma", "FLOAT64"),
     ("pilot_ma", "FLOAT64"),
+    ("voltage_v", "FLOAT64"),
     ("energy_kwh", "FLOAT64"),
+    ("power_kw", "FLOAT64"),
 )
 
 
@@ -61,12 +63,16 @@ class AssembledQuery:
     sql: str
     sink_schema: tuple[tuple[str, str], ...]
     sink_topic: str
+    source_names: tuple[str, ...] = ()
+    source_kinds: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
             "template": self.template,
             "instance": self.instance,
             "sources": list(self.sources),
+            "source_names": list(self.source_names),
+            "source_kinds": list(self.source_kinds),
             "sql": self.sql.strip(),
             "sink_schema": [{"name": name, "type": type_name} for name, type_name in self.sink_schema],
             "sink_topic": self.sink_topic,
@@ -151,8 +157,25 @@ def _window_template(name: str):
     return None
 
 
-def assemble(template: str, count: int, chargers: list[str], seed: int, instance_offset: int = 0) -> list[AssembledQuery]:
-    """Assembles `count` concrete queries of one template over the given chargers (random, seeded)."""
+def assemble(
+    template: str,
+    count: int,
+    chargers: list[str],
+    seed: int,
+    instance_offset: int = 0,
+    namespace: str | None = None,
+) -> list[AssembledQuery]:
+    """Assembles `count` concrete queries of one template over the given chargers (random, seeded).
+
+    With `namespace` set, every query instance gets its own logical source names
+    (`series_<template>_<instance>_<charger>` / `session_...`), so several queries can subscribe to the same ACN
+    topic with distinct MQTT client IDs.
+    """
+
+    def source_name(kind: str, charger: str, instance: int) -> str:
+        token = charger.replace("-", "_")
+        return f"{kind}_{template}_{instance}_{token}" if namespace else (f"{kind}_{token}" if kind != "series" else f"series_{token}")
+
     if template not in TEMPLATES:
         raise ValueError(f"unknown template {template!r}; known: {sorted(TEMPLATES)}")
     if count < 1:
@@ -173,10 +196,11 @@ def assemble(template: str, count: int, chargers: list[str], seed: int, instance
             picks = [pairs[rng.randrange(len(pairs))] for _ in range(count)]
         for offset, (a, b) in enumerate(picks):
             instance = instance_offset + offset
-            sql, schema = compare_20m(_source(a), _source(b))
+            names = (source_name("series", a, instance), source_name("series", b, instance))
+            sql, schema = compare_20m(names[0], names[1])
             sql = sql.replace("{sink}", f"sink_{template}_{instance}")
             queries.append(
-                AssembledQuery(template, instance, (a, b), sql, schema, f"{template}_{instance}")
+                AssembledQuery(template, instance, (a, b), sql, schema, f"{template}_{instance}", names, ("series", "series"))
             )
         return queries
 
@@ -187,13 +211,16 @@ def assemble(template: str, count: int, chargers: list[str], seed: int, instance
     for offset, charger in enumerate(picks):
         instance = instance_offset + offset
         sink = f"sink_{template}_{instance}"
+        name = source_name("series", charger, instance)
         if template == "session_total":
-            sql, schema = session_total(_source(charger))
+            sql, schema = session_total(name)
             sql = sql.replace("{charger}", charger).replace("{sink}", sink)
         else:
-            sql, schema = _window_template(template)(_source(charger))
+            sql, schema = _window_template(template)(name)
             sql = sql.replace("{sink}", sink)
-        queries.append(AssembledQuery(template, instance, (charger,), sql, schema, f"{template}_{instance}"))
+        queries.append(
+            AssembledQuery(template, instance, (charger,), sql, schema, f"{template}_{instance}", (name,), ("series",))
+        )
     return queries
 
 

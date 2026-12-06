@@ -51,21 +51,21 @@ class BuildNetworkTest(unittest.TestCase):
         network = make(2, 1, 1, 1)
         names = [node.name for node in network.nodes]
         self.assertEqual(len(names), 2 + 2 + 1 + 1)  # chargers + cars + edge + cloud
-        self.assertIn("charger_1", names)
-        self.assertIn("car_1_1", names)
-        self.assertIn("edgecomputing_1_2", names)
-        self.assertIn("cloudComputing_1", names)
+        self.assertIn("charger-1", names)
+        self.assertIn("car-1-1", names)
+        self.assertIn("edgecomputing-1-2", names)
+        self.assertIn("cloudcomputing-1", names)
         # charger->edge (2), charger->car (2), car->edge (2), edge->cloud (1)
         self.assertEqual(len(network.edges), 7)
-        self.assertEqual(sum(1 for edge in network.edges if edge.dst == "cloudComputing_1"), 1)  # the edge node
+        self.assertEqual(sum(1 for edge in network.edges if edge.dst == "cloudcomputing-1"), 1)  # the edge node
 
     def test_larger_network_counts(self) -> None:
         network = make(4, 2, 2, 2)
         self.assertEqual(len(network.nodes), 4 + 8 + 2 + 2)
         # charger->cars 8, charger->edge 4, car->edge 8, edge->cloud 4, cloud1->cloud2 1
         self.assertEqual(len(network.edges), 25)
-        self.assertIn("edgecomputing_1_2", [node.name for node in network.nodes])
-        self.assertIn("edgecomputing_3_4", [node.name for node in network.nodes])
+        self.assertIn("edgecomputing-1-2", [node.name for node in network.nodes])
+        self.assertIn("edgecomputing-3-4", [node.name for node in network.nodes])
 
     def test_edge_bandwidth_is_min_of_uplink_and_downlink(self) -> None:
         network = make(2, 1, 1, 1)

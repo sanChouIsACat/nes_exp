@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+
+#    https://www.apache.org/licenses/LICENSE-2.0
+
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Builds the charging-station experiment (network + assembled queries) as the NES `Experiment` used by the scripts."""
+
+from __future__ import annotations
+
+from cluster import Coordinator, Experiment, ExperimentConfig
+from experiment_cluster import build_cluster
+from experiment_topology import build_network, load
+from query_templates import assemble
+
+
+def build_experiment(templates: tuple[str, ...] = ("agg_current_5m",), count: int = 1) -> Experiment:
+    topology, specs = load()
+    network = build_network(topology, specs)
+    chargers = [node.name for node in network.nodes if node.role == "charger"]
+    queries = []
+    for index, template in enumerate(templates):
+        queries.extend(assemble(template, count, chargers, seed=index + 1, namespace="exp"))
+    # NES streams need a direct worker link between adjacent operators. A query with one aggregation has only one
+    # intermediate operator, so a charger->cloud sink would need two hops; keep the smoke sink on the edge node.
+    sink_node = next(node.name for node in network.nodes if node.role == "edge")
+    cluster = build_cluster(network, queries, sink_node=sink_node)
+    return Experiment(cluster=cluster, coordinator=Coordinator(), config=ExperimentConfig())

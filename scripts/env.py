@@ -29,6 +29,7 @@ import argparse
 import shutil
 
 import cluster_render
+import experiment_definition
 import lib
 import sls
 
@@ -101,9 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=("up", "status"))
     parser.add_argument("--experiment-id", help="experiment id (default: exp-<UTC timestamp>)")
+    parser.add_argument("--experiment", action="store_true", help="use experiment/topology.yaml instead of the default graph")
     args = parser.parse_args(argv)
 
-    config = lib.load_config()
+    experiment = experiment_definition.build_experiment() if args.experiment else None
+    config = lib.load_config(experiment=experiment)
     if args.action == "up":
         up(config, args.experiment_id)
     else:
