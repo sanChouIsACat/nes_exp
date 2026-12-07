@@ -22,3 +22,16 @@ reprocess it. A16 at 1000 ms produced 20,737,566 series rows.
 
 The replay publisher now streams and merges per-file generators instead of loading all events,
 because the 20M-row stream exhausted memory when materialized as one list.
+
+## A16 result (count=8, acceleration=1000)
+
+- chargers: 16, cars/station: 4, edge: 4, cloud: 5, sink: 1
+- queries: all 13 templates x 8 = 104
+- processing: fill idle + `--oversample-ms 1000`
+- processed rows: **20,737,566**
+- replayed with the binary series stream; 160k events were published in the first seconds
+- steady CPU: **80.7% average / 95.8% peak**
+- memory: **22.15 GiB average / 22.35 GiB peak**
+
+This is close to the 16-core host baseline. The processed directory is 2.3 GiB after dropping
+the CSV series and keeping only the binary streams; the earlier CSV+bin form was 4.3 GiB.
