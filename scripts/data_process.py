@@ -148,6 +148,8 @@ def process(prepared: Path, output: Path, oversample_ms: int = 0, force: bool = 
     if manifest_path.is_file() and not force:
         cached = json.loads(manifest_path.read_text(encoding="utf-8"))
         if cached.get("seriesFormat") == "binary" and len(list((output / "series").glob("*.bin"))) >= len(cached.get("counts", {})):
+            for stale in (output / "series").glob("*.csv"):
+                stale.unlink()
             return cached
 
     source_manifest = json.loads((prepared / "manifest.json").read_text(encoding="utf-8"))
@@ -193,6 +195,9 @@ def process(prepared: Path, output: Path, oversample_ms: int = 0, force: bool = 
             writer.writerow(["ts", "charger_id", "session_id", "total_kwh", "start_ms", "end_ms"])
             writer.writerows(filled_sessions)
         counts[charger] = {"seriesRows": len(output_rows), "sessions": len(filled_sessions)}
+
+    for stale in (output / "series").glob("*.csv"):
+        stale.unlink()
 
     manifest = {
         "source": str(prepared),
