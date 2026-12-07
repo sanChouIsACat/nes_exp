@@ -123,6 +123,11 @@ def load_config(nes_repo: str | None = None, experiment=None) -> Config:
         experiment = replace(
             experiment, config=replace(experiment.config, sls=replace(experiment.config.sls, enabled=False))
         )
+    broker_count = int(os.environ.get("NES_BROKER_COUNT", "1"))
+    if broker_count != experiment.config.runtime.broker_count:
+        experiment = replace(
+            experiment, config=replace(experiment.config, runtime=replace(experiment.config.runtime, broker_count=broker_count))
+        )
     if nes_repo:
         experiment = replace(
             experiment, config=replace(experiment.config, runtime=replace(experiment.config.runtime, nes_repo=Path(nes_repo)))
