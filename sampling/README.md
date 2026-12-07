@@ -6,7 +6,7 @@
 - Docker 29.1.3 + Compose 2.40.3.
 - Runtime image: a **stripped minimal image** built from the experiment binaries
   (`nes-exp-runtime:local`, 909 MB) because pulling the 8 GB development image was too slow.
-  The code is the same as `nes_kernel@1cf29d2` + `nes_exp@b22e89d`.
+  The code is the same as `nes_kernel@1cf29d2` + `nes_exp@dad4141`.
 - Fixed topology: `cars_per_station=4`, `edge_nodes=ceil(stations/4)`,
   `cloud_nodes=5`, `sink_cloud=1`.
 - Sampling specs (scaled down to fit 30 GiB; **not** the original 32 GiB cloud spec):
