@@ -500,8 +500,9 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     for name, content in logs.items():
         (config.artifacts_dir / f"{name}.log").write_text(content, encoding="utf-8")
 
-    sink_messages = count_sink_messages(logs[SUBSCRIBER], output_topics)
-    sink_counts = sink_messages_by_topic(logs[SUBSCRIBER], output_topics)
+    subscriber_log = "\n".join(logs.get(name, "") for name in SUBSCRIBER_NAMES)
+    sink_messages = count_sink_messages(subscriber_log, output_topics)
+    sink_counts = sink_messages_by_topic(subscriber_log, output_topics)
     summary = summarize(config)
     counts = spool_counts(config)
     checks = verify(config, query_ids, sink_messages, summary, counts, cluster)
