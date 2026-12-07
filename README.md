@@ -76,6 +76,8 @@ export SLS_SK=...
 
 # First build: compile the binaries and build the runtime image (a few minutes).
 python3 scripts/build.py
+# one-time: the replay image (needs the runtime image)
+docker build -f docker/replay.Dockerfile -t nes-exp-replay:local docker
 ```
 
 `build.py` builds the checkout in `Runtime.nes_repo` (default `../nebulastream`); use `--nes-repo /path/to/nebulastream`
