@@ -94,6 +94,7 @@ class Experiment:
     cluster: Cluster
     coordinator: Coordinator
     config: ExperimentConfig
+    queries_meta: tuple[dict, ...] = ()
 
 
 def build_cluster() -> Cluster:

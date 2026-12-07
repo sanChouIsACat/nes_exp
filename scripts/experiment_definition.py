@@ -43,4 +43,9 @@ def build_experiment(templates: tuple[str, ...] = ALL_TEMPLATES, count: int = 2)
     # MGPA now supports multi-hop placement, so the sinks live on the cloud node and the operators between the
     # charger source and the cloud sink are placed on the car/edge hops.
     cluster = build_cluster(network, queries)
-    return Experiment(cluster=cluster, coordinator=Coordinator(), config=ExperimentConfig())
+    return Experiment(
+        cluster=cluster,
+        coordinator=Coordinator(),
+        config=ExperimentConfig(),
+        queries_meta=tuple(query.to_dict() for query in queries),
+    )

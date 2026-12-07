@@ -10,8 +10,9 @@ sink_cloud: 1          # cloudComputing_<k> that hosts the query sinks
 
 # ACN-Data binding: stations are bound to stationIDs sorted lexicographically and reused cyclically.
 data:
-  site: caltech
-  source: api          # api | static
-  start: "2019-10-02T00:00:00Z"   # 2024 data does not exist; latest ACN data is 2021-09
+  site: office_01
+  folder: Parking_Lot_01
+  source: static       # static snapshot (the only source with per-sample time series)
+  start: "2019-10-02T18:00:00Z"   # 2024 data does not exist; latest ACN data is 2021-09
   window_days: 15
   acceleration: 60     # replay speed factor (event-time seconds per wall-clock second)

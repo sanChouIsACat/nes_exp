@@ -55,6 +55,10 @@ class Config:
         return self.experiment.coordinator
 
     @property
+    def queries_meta(self) -> tuple[dict, ...]:
+        return self.experiment.queries_meta
+
+    @property
     def runtime(self) -> Runtime:
         return self.experiment.config.runtime
 
@@ -111,9 +115,10 @@ class Config:
         return os.getgid()
 
 
-def load_config(nes_repo: str | None = None) -> Config:
-    """Builds the experiment from `cluster.py`; `--nes-repo` on the command line can point at another checkout."""
-    experiment = cluster_definition.build_experiment()
+def load_config(nes_repo: str | None = None, experiment=None) -> Config:
+    """Builds the experiment from `cluster.py` (or the given experiment definition); `--nes-repo` can point elsewhere."""
+    if experiment is None:
+        experiment = cluster_definition.build_experiment()
     if nes_repo:
         experiment = replace(
             experiment, config=replace(experiment.config, runtime=replace(experiment.config.runtime, nes_repo=Path(nes_repo)))

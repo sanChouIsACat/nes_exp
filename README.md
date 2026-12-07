@@ -1,9 +1,15 @@
 # nes-exps — reproducible experiment environment for the NES metrics work
 
-This folder builds the NES binaries from the neighbouring checkout, packs them into a Docker image, brings up the
-cluster defined in `scripts/cluster.py` (by default three workers) with an MQTT source/sink on one Docker network, runs
-a query through it, checks that every metrics record kind was produced and joined correctly, and tears everything down
-again.
+This folder builds the NES binaries from the neighbouring checkout, packs them into a Docker image, brings up a
+cluster with an MQTT source/sink on one Docker network, runs queries through it, checks that every metrics record kind
+was produced and joined correctly, and tears everything down again.
+
+Two modes share the same harness:
+
+- the default **system-integrity** graph (`scripts/cluster.py`, three workers);
+- the **charging-station experiment** (`experiment/*.yaml` + `--experiment`): a three-layer ACN-Data workload with
+  chargers, cars, edge nodes and cloud nodes. See
+  [Charging-station experiment](#charging-station-experiment-ev-charging).
 
 It is intentionally a **system-integrity harness**, not a benchmark: the default graph, query and message rate are
 small, so a failure points at the system, not at the workload.
@@ -11,11 +17,15 @@ small, so a failure points at the system, not at the workload.
 ```
 nes-exps/
 ├── README.md                       # this file
-├── .gitignore                      # generated/, artifacts/, __pycache__/, .deps/
+├── .gitignore                      # generated/, artifacts/, data/, __pycache__/, .deps/, replay deps
 ├── docker/worker-entrypoint.sh     # starts the experiment tagger and the LogTail agent next to the worker
 ├── docker/experiment-tagger.py     # copies the spool into <node>/export/ adding the `experimentId` field
+├── experiment/                     # charging-station inputs (orthogonal YAMLs)
+│   ├── topology.yaml               #   A/B/C/D, sink cloud, ACN site/folder/window/acceleration
+│   ├── specs.yaml                  #   E/F/G/H device specs, alpha, capacity mapping
+│   └── queries.yaml                #   7 query templates x instance count
 ├── scripts/
-│   ├── cluster.py                  # the cluster graph: THE file to edit for topology changes
+│   ├── cluster.py                  # the default cluster graph
 │   ├── cluster_model.py            # graph model + validation (DAG, unique names, reserved coordinator)
 │   ├── cluster_render.py           # renders compose/topology/SLS node list from the graph
 │   ├── lib.py                      # config loading, docker helpers, logging (only shared module)
@@ -23,8 +33,14 @@ nes-exps/
 │   ├── env.py                      # 2. network, broker, workers, generated topology, tc, SLS setup
 │   ├── run.py                      # 3. subscriber, query, publisher, checks, report, SLS verification
 │   ├── sls.py                      # SLS logstores + machine groups/configs + "are the logs really there" check
-│   ├── cleanup.py                  # 4. containers, compose stack, network, optional files
-│   └── start.py                    # 5. orchestration with Ctrl+C handling
+│   ├── cleanup.py                  #   containers, compose stack, network, optional files
+│   ├── start.py                    #   orchestration (build -> prepare -> env -> run) with Ctrl+C handling
+│   ├── experiment_topology.py      #   flow-DAG network from topology.yaml/specs.yaml
+│   ├── experiment_cluster.py       #   network + assembled queries -> NES Cluster (sources/sinks)
+│   ├── experiment_definition.py    #   the 7 x 2 experiment definition
+│   ├── query_templates.py          #   8.1-8.7 SQL + seeded assembler
+│   └── acn_data.py                 #   ACN static snapshot -> series/session CSVs (cached)
+├── docker/replay.py                # replay container (event-time acceleration, CSV over MQTT)
 ├── tests/test_cluster.py           # graph validation + rendering tests (unittest)
 ├── .deps/                          # aliyun-log-python-sdk (pip install --target), gitignored
 ├── generated/                      # runtime: docker-compose.yml, topology.yaml, compose.env, experiment_id
@@ -135,6 +151,116 @@ PASS  sls-logs-present             725 records in SLS, 721 for this query, ...
 To change the experiment itself (topology, query, resources, rate, SLS), edit `scripts/cluster.py` — see
 [Changing the cluster](#changing-the-cluster) and [Parameters](#parameters). To rerun after such a change, run
 `python3 scripts/cluster.py` and `python3 -m unittest discover -s tests` first, then `start.py` again.
+
+## Charging-station experiment (EV charging)
+
+The experiment is defined by three orthogonal YAML files and run with `--experiment`.
+
+### Inputs
+
+| File | Contents |
+|---|---|
+| `experiment/topology.yaml` | `stations` (A), `cars_per_station` (B), `edge_nodes` (C), `cloud_nodes` (D), `sink_cloud`, and the ACN `data` block (`site`, `folder`, `start`, `window_days`, `acceleration`) |
+| `experiment/specs.yaml` | charger spec set E, car spec set F, edge spec G, cloud spec H (CPU, memory GB, up/down Mbps), `alpha`, `capacity_memory_fraction` |
+| `experiment/queries.yaml` | query groups: template name + instance count (`count`), plus the assembler seed |
+
+The generated network is the flow-DAG approximation of the three-layer topology:
+
+```
+charger-i        -> car-i-b
+charger-i        -> edgecomputing-<min>-<max>
+car-i-b          -> edgecomputing-<min>-<max>
+edgecomputing-j  -> cloudcomputing-k
+cloudcomputing-k -> cloudcomputing-<sink>
+```
+
+Worker names use **hyphens**, not underscores: NES rejects `car_1_1` with `invalid hostname`. A directed edge
+`u -> v` gets `min(u.up_mbps, v.down_mbps)`; the same value is written to the topology and used by the `tc` shaping.
+
+### Four-stage pipeline
+
+`start.py --experiment` runs:
+
+1. **build** — compile NES and build `nes-exp-runtime:local` (the runtime image also contains iproute2, LogTail and
+   the experiment tagger);
+2. **prepare** — sparse-clone the ACN static snapshot, slice the configured window, bind stationIDs to chargers
+   (lexicographic, cyclic reuse), reconstruct sessions, and write `series/<charger>.csv` /
+   `sessions/<charger>.csv` under `data/acn/prepared/<site>-<folder>-<start>-<days>/`. The stage is cached by
+   `manifest.json`, so a second run does not download or parse again;
+3. **environment** — render the compose stack (`generated/`), start the broker and the A+B+C+D workers, wait for the
+   workers, set up SLS and apply per-edge `tc`;
+4. **run** — assemble the queries (7 templates x count), submit them all, replay the prepared data at the configured
+   acceleration, stop the queries, verify the spool and SLS, and write `artifacts/report.json` and
+   `artifacts/manifest.json`.
+
+```bash
+# Full run: build + download/cache + environment + 14 queries (7 templates x 2) + checks
+python3 scripts/start.py --experiment --replay-speed 60 --replay-max-events 3600 --duration 40
+
+# Reuse the binaries, the cached data and a local ACN folder
+python3 scripts/start.py --no-build --experiment   --data-files "/path/to/ACN-Data-Static/time series data/office_01/Parking_Lot_01"   --replay-speed 60 --replay-max-events 3600 --duration 40
+
+# Bypass prepare entirely (debugging only)
+python3 scripts/start.py --no-build --experiment   --replay-data data/acn/prepared/office_01-Parking_Lot_01-20191002-1800-15d   --replay-speed 60 --replay-max-events 3600 --duration 40
+```
+
+### Data window
+
+The static snapshot is the only ACN source with per-sample time series; the official API returns `null` time series
+for 2021 sessions and no sessions after 2021-09. The default is therefore:
+
+```yaml
+data:
+  site: office_01
+  folder: Parking_Lot_01
+  source: static
+  start: "2019-10-02T18:00:00Z"
+  window_days: 15
+  acceleration: 60
+```
+
+The start time is deliberately **18:00 UTC, not midnight**: charger 1 is idle until mid-afternoon on 2019-10-02, so
+a midnight start leaves the charger-2 queries without tuples for the first hours. With 18:00 both chargers emit from
+the first replayed event.
+
+### Query assembly
+
+`query_templates.assemble(template, count, chargers, seed, namespace=...)` is the interface: template name + count I
+in, concrete SQL out. Each instance gets its own logical sources and MQTT client id
+(`series_<template>_<instance>_<charger>`), so several queries may subscribe to the same ACN topic without one client
+kicking another off the broker. The sink topic is `<template>_<instance>`; all sinks are MQTT sinks on
+`cloudcomputing-1`.
+
+The SQL shapes are validated against `nes-repl-embedded`:
+
+- window units are `MINUTES` / `HOURS` / `DAYS` (`MIN` is a parse error);
+- `GROUP BY` requires a window;
+- the comparison template must use aggregated subqueries + `INNER JOIN` on the window start + `HAVING`
+  (`WHERE` after a join and arithmetic in the join condition do not parse);
+- the window `start` field is non-null in the sink schema.
+
+### Manifest
+
+`artifacts/manifest.json` records, for every run:
+
+- the input files (`experiment/topology.yaml`, `specs.yaml`, `queries.yaml`) by absolute path, size and `sha256`,
+  plus the git commit and the generated topology hash (decision A: no duplicate copies);
+- one entry per query: `queryId`, `template`, `instance`, `sources`, `sinkTopic`, the full SQL and the number of
+  non-empty sink messages;
+- the report additionally contains `perQuery` task / pipeline / placement / payment counts and sink messages.
+
+### Constraints and troubleshooting
+
+- **Hyphenated names.** NES validates worker hostnames; `car_1_1` is rejected, `car-1-1` works. Use hyphens
+  everywhere a device name is a hostname.
+- **Multi-hop MGPA.** Cloud sinks require the multi-hop MGPA change (NES commit `1cf29d27` "follow paper2 multi-hop
+  and unit-based MGPA"). With the old placement, `charger-1 -> cloudcomputing-1` is rejected with
+  `placement failure; MGPA placement violates connectivity`.
+- **Replay timing.** The MQTT source subscribes a few seconds after `nes-cli start` returns. Start the replay after
+  submission (as `start.py` does), and stop the replay **before** stopping the queries; a busy MQTT source can
+  otherwise block graceful shutdown.
+- **Data volume.** 3600 events at 60x is about 40 seconds of wall-clock; the smoke run uses this. For a longer run,
+  raise `--replay-max-events` and `--duration` proportionally.
 
 ## The pipeline scripts, one job each
 

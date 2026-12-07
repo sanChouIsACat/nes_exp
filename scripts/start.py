@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Orchestrates the whole experiment: build -> environment -> run -> cleanup.
+"""Orchestrates the whole experiment: build -> prepare data -> environment -> run -> cleanup.
 
 Ctrl+C (or SIGTERM) stops the current stage, tears the environment down and exits with 130, so an interrupted run never
 leaves containers, networks or the broker behind.
 
 Usage:
-    start.py                  # build, prepare, run, clean up
+    start.py --experiment     # build, download/prepare ACN data, run, clean up
     start.py --no-build       # reuse the existing binaries and image
     start.py --keep           # leave the environment running after the run
     start.py --duration 30 --rate 50
@@ -27,15 +27,19 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import signal
 import sys
+from pathlib import Path
 
+import acn_data
 import build
 import cleanup
 import env
 import experiment_definition
 import lib
 import run as runner
+import yaml
 
 SCRIPT = "start"
 
@@ -52,8 +56,40 @@ def install_signal_handlers() -> None:
     signal.signal(signal.SIGTERM, handler)
 
 
+def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
+    """Stage 2: downloads (sparse clone) and slices the ACN data, reusing the cached manifest when possible."""
+    if args.replay_data:
+        lib.log(SCRIPT, f"using the prepared data given by --replay-data: {args.replay_data}")
+        return args.replay_data
+    topology_path = config.exp_root / "experiment" / "topology.yaml"
+    if not topology_path.is_file():
+        return None
+    topology = yaml.safe_load(topology_path.read_text(encoding="utf-8"))
+    data = topology.get("data") or {}
+    site = str(data.get("site", "office_01"))
+    folder = str(data.get("folder", "Parking_Lot_01"))
+    start = dt.datetime.strptime(str(data.get("start", "2019-10-02T18:00:00Z")), "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=dt.timezone.utc
+    )
+    days = int(data.get("window_days", 15))
+    end = start + dt.timedelta(days=days)
+    output = config.exp_root / "data" / "acn" / "prepared" / f"{site}-{folder}-{start.strftime('%Y%m%d-%H%M')}-{days}d"
+    if args.data_files:
+        source = Path(args.data_files)
+    else:
+        source = acn_data.clone_static(config.exp_root / "data" / "acn", site, folder)
+    files = sorted(source.glob("*.csv.gz"))
+    lib.log(SCRIPT, f"preparing {len(files)} ACN sessions from {source} -> {output}")
+    manifest = acn_data.prepare(files, output, int(topology["stations"]), start, end, site, folder, args.force_download)
+    lib.log(
+        SCRIPT,
+        "prepared " + ", ".join(f"{charger}:{counts['sessions']} sessions/{counts['seriesRows']} rows" for charger, counts in manifest["counts"].items()),
+    )
+    return str(output)
+
+
 def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
-    lib.log(SCRIPT, "stage 1/3: build")
+    lib.log(SCRIPT, "stage 1/4: build")
     if args.no_build:
         build.verify_image(config)
     else:
@@ -61,13 +97,16 @@ def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
         build.build_image(config)
         build.verify_image(config)
 
-    lib.log(SCRIPT, "stage 2/3: environment")
+    lib.log(SCRIPT, "stage 2/4: prepare ACN data")
+    replay_data = prepare_data(config, args)
+
+    lib.log(SCRIPT, "stage 3/4: environment")
     env.up(config, args.experiment_id)
 
-    lib.log(SCRIPT, "stage 3/3: run")
+    lib.log(SCRIPT, "stage 4/4: run")
     duration = args.duration if args.duration is not None else config.workload.duration_seconds
     rate = args.rate if args.rate is not None else config.workload.publish_rate
-    return runner.run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events)
+    return runner.run(config, duration, rate, replay_data, args.replay_speed, args.replay_max_events)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,8 +119,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--experiment-id", help="experiment id (default: exp-<UTC timestamp>)")
     parser.add_argument("--nes-repo", help="path to the NES checkout to build")
     parser.add_argument("--experiment", action="store_true", help="use experiment/topology.yaml")
-    parser.add_argument("--replay-data", help="prepared ACN directory to replay")
-    parser.add_argument("--replay-speed", type=float, default=600.0)
+    parser.add_argument("--replay-data", help="prepared ACN directory to replay (skips the download/prepare stage)")
+    parser.add_argument("--data-files", help="existing ACN folder to parse instead of cloning the static snapshot")
+    parser.add_argument("--force-download", action="store_true", help="ignore the prepared-data manifest cache")
+    parser.add_argument("--replay-speed", type=float, default=60.0)
     parser.add_argument("--replay-max-events", type=int, default=0)
     args = parser.parse_args(argv)
 

@@ -29,12 +29,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 import cluster as cluster_definition
 import experiment_definition
@@ -253,6 +256,105 @@ def paid_temporary_workers(summary: dict) -> set[str]:
     }
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def input_record(config: lib.Config) -> list[dict]:
+    """Records the three input files by path/hash (decision A: no copies)."""
+    root = config.exp_root
+    paths = [root / "experiment" / name for name in ("topology.yaml", "specs.yaml", "queries.yaml")]
+    result = []
+    for path in paths:
+        result.append(
+            {
+                "path": str(path),
+                "sha256": _sha256(path) if path.is_file() else "",
+                "present": path.is_file(),
+                "size": path.stat().st_size if path.is_file() else 0,
+            }
+        )
+    commit = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    dirty = bool(
+        subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True, check=False).stdout.strip()
+    )
+    generated = config.generated_dir / "topology.yaml"
+    return {
+        "gitCommit": commit,
+        "gitDirty": dirty,
+        "files": result,
+        "generatedTopology": {"path": str(generated), "sha256": _sha256(generated) if generated.is_file() else ""},
+    }
+
+
+def sink_messages_by_topic(subscriber_log: str, topics: list[str]) -> dict[str, int]:
+    counts = {topic: 0 for topic in topics}
+    for line in subscriber_log.splitlines():
+        topic = next((candidate for candidate in topics if line.startswith(candidate + " ")), None)
+        if topic is None:
+            continue
+        payload = line[len(topic):].strip()
+        if payload and payload != "(null)":
+            counts[topic] += 1
+    return counts
+
+
+def write_manifest(config: lib.Config, experiment_id: str, query_ids: list[str], sink_counts: dict[str, int]) -> dict:
+    meta = list(config.queries_meta)
+    queries = []
+    for index, query_id in enumerate(query_ids):
+        entry = dict(meta[index]) if index < len(meta) else {}
+        sink_topic = entry.get("sink_topic", "")
+        queries.append(
+            {
+                "queryId": query_id,
+                "template": entry.get("template", ""),
+                "instance": entry.get("instance", index),
+                "sources": entry.get("sources", []),
+                "sourceNames": entry.get("source_names", []),
+                "sinkTopic": sink_topic,
+                "sinkMessages": sink_counts.get(sink_topic, 0),
+                "sql": (entry.get("sql") or "").strip(),
+            }
+        )
+    manifest = {"experimentId": experiment_id, "inputs": input_record(config), "queries": queries}
+    path = config.artifacts_dir / "manifest.json"
+    path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
+def per_query_stats(summary: dict, query_ids: list[str], manifest: dict) -> list[dict]:
+    entries = {entry["queryId"]: entry for entry in manifest.get("queries", [])}
+    stats = []
+    for query_id in query_ids:
+        tasks = [value for value in (summary.get("tasks") or {}).values() if value.get("query") == query_id]
+        pipelines = [value for value in (summary.get("pipelines") or {}).values() if value.get("query") == query_id]
+        placements = [value for value in (summary.get("placement") or {}).values() if value.get("query") == query_id]
+        payments = [value for value in (summary.get("payments") or {}).values() if value.get("query") == query_id]
+        stats.append(
+            {
+                "queryId": query_id,
+                "template": entries.get(query_id, {}).get("template"),
+                "instance": entries.get(query_id, {}).get("instance"),
+                "taskRecords": len(tasks),
+                "taskCount": sum(value.get("tasks", 0) for value in tasks),
+                "tuples": sum(value.get("tuples", 0) for value in tasks),
+                "pipelines": len(pipelines),
+                "placements": len(placements),
+                "payments": len(payments),
+                "sinkTopic": entries.get(query_id, {}).get("sinkTopic"),
+                "sinkMessages": entries.get(query_id, {}).get("sinkMessages", 0),
+            }
+        )
+    return stats
+
+
 def verify(config: lib.Config, query_ids: list[str], sink_messages: int, summary: dict, counts: dict[str, int], cluster) -> list[dict]:
     def check(name: str, ok: bool, detail: str) -> dict:
         return {"name": name, "ok": bool(ok), "detail": detail}
@@ -323,9 +425,19 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
         (config.artifacts_dir / f"{name}.log").write_text(content, encoding="utf-8")
 
     sink_messages = count_sink_messages(logs[SUBSCRIBER], output_topics)
+    sink_counts = sink_messages_by_topic(logs[SUBSCRIBER], output_topics)
     summary = summarize(config)
     counts = spool_counts(config)
     checks = verify(config, query_ids, sink_messages, summary, counts, cluster)
+    manifest = write_manifest(config, experiment_id, query_ids, sink_counts)
+    stats = per_query_stats(summary, query_ids, manifest)
+    checks.append(
+        {
+            "name": "manifest-complete",
+            "ok": len(manifest["queries"]) == len(query_ids) and all(entry["template"] for entry in manifest["queries"]),
+            "detail": f"{len(manifest['queries'])} query entries with template metadata",
+        }
+    )
     checks.append(
         {
             "name": "sls-logs-present",
@@ -340,6 +452,8 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
         "durationSeconds": duration,
         "publishRate": rate,
         "sinkMessages": sink_messages,
+        "manifest": str(config.artifacts_dir / "manifest.json"),
+        "perQuery": stats,
         "spoolCounts": counts,
         "sls": sls_result,
         "checks": checks,

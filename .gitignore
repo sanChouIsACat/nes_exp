@@ -4,3 +4,4 @@ __pycache__/
 .deps/
 .replay-deps/
 docker/replay-deps/
+data/
