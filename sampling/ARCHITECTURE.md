@@ -80,3 +80,17 @@ With `NES_BROKER_COUNT=2` and batch size 4, batches 0..6 (56 queries) started, t
 query-start memory for 104 queries when two brokers are present, even at small batch
 sizes. Multi-broker remains disabled; the single-broker result (83.8% avg / 96.8% peak)
 is the best validated configuration.
+
+## Swap + two brokers (validated result)
+
+Added a 16 GiB swap file on the 30 GiB host to survive query startup. With
+`NES_BROKER_COUNT=2` and all 104 queries:
+
+- both brokers ran (57% and 54% CPU);
+- 104 queries started and both replay shards published;
+- steady CPU: **45.2% average / 91.0% peak**;
+- memory: 25.0 GiB plus about 1 GiB swap.
+
+So the two-broker layout does **not** improve the average; it only moves the
+bottleneck. One broker is still the best measured configuration (83.8% avg /
+96.8% peak).
