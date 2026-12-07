@@ -82,7 +82,7 @@ class Sampler(threading.Thread):
         }
 
 
-def write_configs(stations: int, acceleration: float) -> None:
+def write_configs(stations: int, acceleration: float, query_count: int | None = None) -> None:
     topology = yaml.safe_load(TOPOLOGY.read_text(encoding="utf-8"))
     topology.update(
         stations=stations,
@@ -96,6 +96,9 @@ def write_configs(stations: int, acceleration: float) -> None:
 
     queries = yaml.safe_load(QUERIES.read_text(encoding="utf-8"))
     queries["groups"] = [group for group in queries["groups"] if stations >= 2 or group["template"] != "compare_20m"]
+    if query_count:
+        for group in queries["groups"]:
+            group["count"] = query_count
     QUERIES.write_text(yaml.safe_dump(queries, sort_keys=False), encoding="utf-8")
 
     specs = {
@@ -130,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--duration", type=float, default=20.0)
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--max-seconds", type=float, default=4800.0)
+    parser.add_argument("--query-count", type=int, help="override every query group's instance count")
     parser.add_argument("--download-first", action="store_true", help="allow the first prepare to fetch ACN data")
     parser.add_argument("--out", type=Path, default=ROOT / "artifacts" / "sampling")
     args = parser.parse_args(argv)
@@ -156,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
                     if time.monotonic() - started_all > args.max_seconds:
                         print("global deadline reached", flush=True)
                         return 0
-                    write_configs(stations, acceleration)
+                    write_configs(stations, acceleration, args.query_count)
                     workers = 5 * stations + math.ceil(stations / 4) + 5 + 2
                     base = {"stations": stations, "acceleration": acceleration, "cars": 4,
                             "edges": math.ceil(stations / 4), "clouds": 5, "workers": workers}
