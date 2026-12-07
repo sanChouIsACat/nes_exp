@@ -19,7 +19,7 @@ from __future__ import annotations
 from cluster import Coordinator, Experiment, ExperimentConfig
 from experiment_cluster import build_cluster
 from experiment_topology import build_network, load
-from query_templates import assemble
+from query_templates import assemble, load_groups
 
 
 ALL_TEMPLATES = (
@@ -33,13 +33,19 @@ ALL_TEMPLATES = (
 )
 
 
-def build_experiment(templates: tuple[str, ...] = ALL_TEMPLATES, count: int = 2) -> Experiment:
+def build_experiment(templates: tuple[str, ...] | None = None, count: int | None = None) -> Experiment:
     topology, specs = load()
     network = build_network(topology, specs)
     chargers = [node.name for node in network.nodes if node.role == "charger"]
+    seed, groups = load_groups()
+    if templates is None:
+        templates = tuple(str(group["template"]) for group in groups) or ALL_TEMPLATES
+        counts = [int(group["count"]) for group in groups] or [count or 2] * len(templates)
+    else:
+        counts = [count or 2] * len(templates)
     queries = []
-    for index, template in enumerate(templates):
-        queries.extend(assemble(template, count, chargers, seed=index + 1, namespace="exp"))
+    for index, (template, instances) in enumerate(zip(templates, counts)):
+        queries.extend(assemble(template, instances, chargers, seed=seed + index, namespace="exp"))
     # MGPA now supports multi-hop placement, so the sinks live on the cloud node and the operators between the
     # charger source and the cloud sink are placed on the car/edge hops.
     cluster = build_cluster(network, queries)

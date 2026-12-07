@@ -1,10 +1,10 @@
 # Query groups: each group is one template plus the number of instances to assemble.
 seed: 1
 groups:
-  - {template: agg_current_5m,  count: 3}   # 8.1
-  - {template: agg_current_10m, count: 3}   # 8.2
-  - {template: agg_current_20m, count: 3}   # 8.3
-  - {template: session_total,   count: 3}   # 8.4
-  - {template: compare_20m,     count: 3}   # 8.5
-  - {template: normalize_ma,    count: 3}   # 8.6
-  - {template: filter_low_current, count: 3} # 8.7
+  - {template: agg_current_5m,  count: 2}   # 8.1
+  - {template: agg_current_10m, count: 2}   # 8.2
+  - {template: agg_current_20m, count: 2}   # 8.3
+  - {template: session_total,   count: 2}   # 8.4
+  - {template: compare_20m,     count: 2}   # 8.5
+  - {template: normalize_ma,    count: 2}   # 8.6
+  - {template: filter_low_current, count: 2} # 8.7

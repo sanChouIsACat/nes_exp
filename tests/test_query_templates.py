@@ -30,7 +30,7 @@ CHARGERS = ["charger-1", "charger-2", "charger-3"]
 class AssemblerTest(unittest.TestCase):
     def test_all_groups_are_assembled(self) -> None:
         queries = templates.assemble_all(CHARGERS)
-        self.assertEqual(len(queries), 21)  # 7 groups x 3 instances
+        self.assertEqual(len(queries), 14)  # 7 groups x 2 instances
         self.assertEqual({query.template for query in queries}, set(templates.TEMPLATES))
 
     def test_instances_are_numbered_and_sink_topics_match(self) -> None:
