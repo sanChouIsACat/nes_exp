@@ -26,7 +26,7 @@ from experiment_topology import Network
 from query_templates import AssembledQuery, SERIES_SCHEMA, SESSION_SCHEMA, TARIFF_SCHEMA
 
 BROKER_PLACEHOLDER = "{broker}"
-BROKER_COUNT = 4
+BROKER_COUNT = 1
 
 
 def broker_uri(index: int, count: int) -> str:

@@ -89,7 +89,7 @@ class Runtime:
     network: str = "nes-exp-net"
     broker_container: str = "nes-exp-mqtt"
     broker_host: str = "nes-exp-mqtt"
-    broker_count: int = 4
+    broker_count: int = 1
 
 
 @dataclass(frozen=True)
