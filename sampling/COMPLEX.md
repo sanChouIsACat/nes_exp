@@ -42,11 +42,12 @@ all 52 queries start (including the two-source joins).
 | count per template | total queries | result |
 |---:|---:|---|
 | 4 | 52 | steady CPU 32.4% avg / 40.6% peak, RAM 8.1 GiB |
-| 16 | 208 | failed before replay: `query start call failed` / `query status call failed`; worker `Connection refused` |
+| 8 | 104 | failed before replay: `query start call failed` / `query status call failed`; charger-1 `Connection refused` |
+| 16 | 208 | failed the same way |
 | 64 | 832 | failed the same way |
 
 So on A=4 (26 worker containers), the query manager/workers cannot start 208 or 832 concurrent
 queries; the failure is query-start/status and worker unavailability, not a CPU measurement.
-The practical ceiling for this topology is between 52 and 208 queries. Raising A (more workers)
+The practical ceiling for this topology is between 52 and 104 queries. Raising A (more workers)
 or reducing per-query sources may move the ceiling, but count=64 across all 13 templates is not
 runnable on the current A=4 layout.
