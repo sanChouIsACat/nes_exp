@@ -438,13 +438,14 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
             "detail": f"{len(manifest['queries'])} query entries with template metadata",
         }
     )
-    checks.append(
-        {
-            "name": "sls-logs-present",
-            "ok": sls_result["ok"],
-            "detail": f"{sls_result['records']} records in SLS, {sls_result['queryIdRecords']} for this query, types={sls_result['counts']}",
-        }
-    )
+    if config.sls.enabled:
+        checks.append(
+            {
+                "name": "sls-logs-present",
+                "ok": sls_result["ok"],
+                "detail": f"{sls_result['records']} records in SLS, {sls_result['queryIdRecords']} for this query, types={sls_result['counts']}",
+            }
+        )
 
     report = {
         "experimentId": experiment_id,
