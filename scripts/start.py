@@ -165,7 +165,12 @@ def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
     lib.log(SCRIPT, "stage 4/4: run")
     duration = args.duration if args.duration is not None else config.workload.duration_seconds
     rate = args.rate if args.rate is not None else config.workload.publish_rate
-    return runner.run(config, duration, rate, replay_data, args.replay_speed, args.replay_max_events)
+    replay_speed = args.replay_speed
+    if replay_speed is None:
+        topology_path = config.exp_root / "experiment" / "topology.yaml"
+        topology = yaml.safe_load(topology_path.read_text(encoding="utf-8")) if topology_path.is_file() else {}
+        replay_speed = float((topology.get("data") or {}).get("acceleration", 60))
+    return runner.run(config, duration, rate, replay_data, replay_speed, args.replay_max_events)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -181,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replay-data", help="prepared ACN directory to replay (skips the download/prepare stage)")
     parser.add_argument("--data-files", help="existing ACN folder to parse instead of cloning the static snapshot")
     parser.add_argument("--force-download", action="store_true", help="ignore the prepared-data manifest cache")
-    parser.add_argument("--replay-speed", type=float, default=60.0)
+    parser.add_argument("--replay-speed", type=float, help="event-time acceleration (default: data.acceleration, else 60)")
     parser.add_argument("--replay-max-events", type=int, default=0)
     args = parser.parse_args(argv)
 
