@@ -30,6 +30,8 @@ from query_templates import assemble
 class ExperimentClusterTest(unittest.TestCase):
     def setUp(self) -> None:
         topology, specs = load()
+        topology = dict(topology)
+        topology["stations"] = 2  # keep the fixed-size assertions independent of the auto default
         self.network = build_network(topology, specs)
         self.chargers = [node.name for node in self.network.nodes if node.role == "charger"]
 
@@ -68,6 +70,11 @@ class ExperimentClusterTest(unittest.TestCase):
         cluster = build_cluster(self.network, queries, operator_demand={"compute": 2, "memory_bytes": 1048576})
         self.assertEqual(cluster.optimizer["operator_compute_demand"], 2)
         self.assertEqual(cluster.optimizer["operator_memory_demand"], 1048576)
+
+    def test_fractional_operator_demand_is_rejected(self) -> None:
+        queries = assemble("agg_current_5m", 1, self.chargers, seed=1, namespace="n")
+        with self.assertRaises(ValueError):
+            build_cluster(self.network, queries, operator_demand={"compute": 0.5, "memory_bytes": 0})
 
     def test_capacity_mapping(self) -> None:
         queries = assemble("agg_current_5m", 1, self.chargers, seed=1, namespace="n")

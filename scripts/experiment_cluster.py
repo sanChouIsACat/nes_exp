@@ -44,6 +44,15 @@ def _sink_schema(schema: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], 
     return tuple((name, type_name.replace(" NOT NULL", "")) for name, type_name in schema)
 
 
+def _integer_demand(value, name: str, minimum: int) -> int:
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"{name} must be an integer (NES compute/memory units are not fractional), got {value}")
+    result = int(value)
+    if result < minimum:
+        raise ValueError(f"{name} must be >= {minimum}, got {result}")
+    return result
+
+
 def build_cluster(
     network: Network,
     queries: list[AssembledQuery],
@@ -107,7 +116,9 @@ def build_cluster(
     links = tuple(Link(src=edge.src, dst=edge.dst, bandwidth=f"{edge.bandwidth_mbps}mbit") for edge in network.edges)
     optimizer = {"placement_strategy": "MGPA", "beta": 0.5, "alpha_bar": 1.0, "bid_step": 0.1}
     if operator_demand:
-        optimizer["operator_compute_demand"] = int(operator_demand.get("compute", 1))
-        optimizer["operator_memory_demand"] = int(operator_demand.get("memory_bytes", 0))
+        optimizer["operator_compute_demand"] = _integer_demand(operator_demand.get("compute", 1), "operator_demand.compute", 1)
+        optimizer["operator_memory_demand"] = _integer_demand(
+            operator_demand.get("memory_bytes", 0), "operator_demand.memory_bytes", 0
+        )
     cluster = Cluster(workers=tuple(nodes), links=links, queries=tuple(query.sql for query in queries), optimizer=optimizer)
     return cluster.validate()
