@@ -31,7 +31,7 @@ BROKER_PLACEHOLDER = "{broker}"
 def _worker(node) -> Worker:
     return Worker(
         name=node.name,
-        resources=Resources(cpus=node.spec.cpu, mem_limit=f"{int(node.spec.memory_gb)}g"),
+        resources=Resources(cpus=node.spec.cpu, mem_limit=f"{node.spec.memory_gb:g}g"),
         node_kind=node.kind,
         energy_coefficient=node.alpha,
         threads=node.spec.cpu,
@@ -103,7 +103,7 @@ def build_cluster(
         nodes.append(
             Worker(
                 name=node.name,
-                resources=Resources(cpus=node.spec.cpu, mem_limit=f"{int(node.spec.memory_gb)}g"),
+                resources=Resources(cpus=node.spec.cpu, mem_limit=f"{node.spec.memory_gb:g}g"),
                 node_kind=node.kind,
                 energy_coefficient=node.alpha,
                 threads=node.spec.cpu,
