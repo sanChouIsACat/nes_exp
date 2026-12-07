@@ -163,20 +163,20 @@ def build_network(topology: dict, specs: dict) -> Network:
 
     nodes: list[Node] = []
     for station in range(1, stations + 1):
-        nodes.append(Node(f"charger_{station}", "charger", "STABLE", rng.choice(charger_specs), charger_alpha, station))
+        nodes.append(Node(f"charger-{station}", "charger", "STABLE", rng.choice(charger_specs), charger_alpha, station))
         for car in range(1, cars + 1):
-            nodes.append(Node(f"car_{station}_{car}", "car", "TEMPORARY", rng.choice(car_specs), car_alpha, station))
+            nodes.append(Node(f"car-{station}-{car}", "car", "TEMPORARY", rng.choice(car_specs), car_alpha, station))
     ranges = edge_ranges(stations, edge_nodes)
     for index, (start, end) in enumerate(ranges, start=1):
-        nodes.append(Node(f"edgecomputing_{start}_{end}", "edge", "STABLE", edge_spec, edge_alpha, None))
+        nodes.append(Node(f"edgecomputing-{start}-{end}", "edge", "STABLE", edge_spec, edge_alpha, None))
     for index in range(1, cloud_nodes + 1):
-        nodes.append(Node(f"cloudComputing_{index}", "cloud", "STABLE", cloud_spec, cloud_alpha, None))
+        nodes.append(Node(f"cloudcomputing-{index}", "cloud", "STABLE", cloud_spec, cloud_alpha, None))
 
     by_name = {node.name: node for node in nodes}
     owner_of_station = {}
     for (start, end), index in zip(ranges, range(1, edge_nodes + 1)):
         for station in range(start, end + 1):
-            owner_of_station[station] = f"edgecomputing_{start}_{end}"
+            owner_of_station[station] = f"edgecomputing-{start}-{end}"
 
     edges: list[Edge] = []
 
@@ -187,16 +187,16 @@ def build_network(topology: dict, specs: dict) -> Network:
 
     for station in range(1, stations + 1):
         edge = owner_of_station[station]
-        add(f"charger_{station}", edge)
+        add(f"charger-{station}", edge)
         for car in range(1, cars + 1):
-            add(f"charger_{station}", f"car_{station}_{car}")
-            add(f"car_{station}_{car}", edge)
-    for edge in (f"edgecomputing_{start}_{end}" for start, end in ranges):
+            add(f"charger-{station}", f"car-{station}-{car}")
+            add(f"car-{station}-{car}", edge)
+    for edge in (f"edgecomputing-{start}-{end}" for start, end in ranges):
         for cloud in range(1, cloud_nodes + 1):
-            add(edge, f"cloudComputing_{cloud}")
+            add(edge, f"cloudcomputing-{cloud}")
     for cloud in range(1, cloud_nodes + 1):
         if cloud != sink_cloud:
-            add(f"cloudComputing_{cloud}", f"cloudComputing_{sink_cloud}")
+            add(f"cloudcomputing-{cloud}", f"cloudcomputing-{sink_cloud}")
 
     network = Network(
         nodes=tuple(nodes),
@@ -233,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
                     for node in network.nodes
                 ],
                 "edges": [edge.__dict__ for edge in network.edges],
-                "sink": f"cloudComputing_{network.sink_cloud}",
+                "sink": f"cloudcomputing-{network.sink_cloud}",
                 "data": network.data,
             },
             indent=2,
