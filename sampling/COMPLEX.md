@@ -36,3 +36,17 @@ rate (10,000x reached ~63% avg / 93% peak earlier) and/or even heavier joins.
 
 The 8.5 placement error is fixed: `MGPA` now validates reachability for pinned operators, and
 all 52 queries start (including the two-source joins).
+
+## Query-count scaling (A=4, acceleration=1000)
+
+| count per template | total queries | result |
+|---:|---:|---|
+| 4 | 52 | steady CPU 32.4% avg / 40.6% peak, RAM 8.1 GiB |
+| 16 | 208 | failed before replay: `query start call failed` / `query status call failed`; worker `Connection refused` |
+| 64 | 832 | failed the same way |
+
+So on A=4 (26 worker containers), the query manager/workers cannot start 208 or 832 concurrent
+queries; the failure is query-start/status and worker unavailability, not a CPU measurement.
+The practical ceiling for this topology is between 52 and 208 queries. Raising A (more workers)
+or reducing per-query sources may move the ceiling, but count=64 across all 13 templates is not
+runnable on the current A=4 layout.
