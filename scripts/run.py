@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import yaml
 import json
 import re
 import shutil
@@ -113,7 +112,7 @@ def cli_home(config: lib.Config) -> str:
     return str(home)
 
 
-def _start_cli(config: lib.Config, topology_path: Path) -> tuple[list[str], str]:
+def submit_query(config: lib.Config) -> tuple[list[str], str]:
     experiment_id = lib.read_experiment_id(config)
     lib.remove_container(CLI)
     result = lib.docker(
@@ -143,7 +142,7 @@ def _start_cli(config: lib.Config, topology_path: Path) -> tuple[list[str], str]
         "-w",
         "/tmp",
         "-v",
-        f"{topology_path}:/gen/topology.yaml:ro",
+        f"{config.topology_file}:/gen/topology.yaml:ro",
         "-v",
         f"{config.spool_dir / 'coordinator'}:/var/log/nes-experiments/coordinator",
         "--entrypoint",
@@ -166,34 +165,8 @@ def _start_cli(config: lib.Config, topology_path: Path) -> tuple[list[str], str]
             query_ids.append(candidate)
     if not query_ids:
         raise SystemExit(f"could not read any query id from nes-cli:\n{output[-2000:]}")
+    lib.log(SCRIPT, f"{len(query_ids)} queries started: {', '.join(query_ids)}")
     return query_ids, output
-
-
-def submit_query(config: lib.Config, batch_size: int = 0, batch_delay: float = 0.0) -> tuple[list[str], str]:
-    """Submits all queries, optionally in paced batches to avoid a query-start burst."""
-    if batch_size <= 0:
-        query_ids, output = _start_cli(config, config.topology_file)
-        lib.log(SCRIPT, f"{len(query_ids)} queries started")
-        return query_ids, output
-
-    topology = yaml.safe_load(config.topology_file.read_text(encoding="utf-8"))
-    queries = topology.get("query")
-    if isinstance(queries, str):
-        queries = [queries]
-    all_ids: list[str] = []
-    outputs: list[str] = []
-    for index in range(0, len(queries), batch_size):
-        batch = queries[index : index + batch_size]
-        topology["query"] = batch
-        batch_file = config.artifacts_dir / f"topology-batch-{index // batch_size:04d}.yaml"
-        batch_file.write_text(yaml.safe_dump(topology, sort_keys=False), encoding="utf-8")
-        ids, output = _start_cli(config, batch_file)
-        all_ids.extend(ids)
-        outputs.append(output)
-        lib.log(SCRIPT, f"batch {index // batch_size}: {len(ids)} queries started ({len(all_ids)}/{len(queries)})")
-        if index + batch_size < len(queries) and batch_delay > 0:
-            time.sleep(batch_delay)
-    return all_ids, "\n".join(outputs)
 
 
 def stop_query(config: lib.Config, query_id: str) -> None:
@@ -419,7 +392,7 @@ def verify(config: lib.Config, query_ids: list[str], sink_messages: int, summary
     ]
 
 
-def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0, replay_qos: int = 1, query_batch_size: int = 0, query_batch_delay: float = 0.0) -> dict:
+def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0, replay_qos: int = 1) -> dict:
     cluster = config.cluster
     require_environment(config, cluster)
     lib.ensure_directories(config)
@@ -430,7 +403,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     input_topics = cluster.input_topics()
     output_topics = cluster.output_topics()
     start_subscriber(config, output_topics)
-    query_ids, query_output = submit_query(config, query_batch_size, query_batch_delay)
+    query_ids, query_output = submit_query(config)
     if replay_data:
         start_replay(config, replay_data, replay_speed, replay_max_events, replay_qos)
     else:
@@ -507,8 +480,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replay-speed", type=float, default=600.0)
     parser.add_argument("--replay-max-events", type=int, default=0)
     parser.add_argument("--replay-qos", type=int, default=1, choices=(0, 1))
-    parser.add_argument("--query-batch-size", type=int, default=0, help="submit queries in batches of this size")
-    parser.add_argument("--query-batch-delay", type=float, default=0.0, help="seconds between query batches")
     args = parser.parse_args(argv)
 
     experiment = experiment_definition.build_experiment() if args.experiment else None
@@ -516,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     duration = args.duration if args.duration is not None else config.workload.duration_seconds
     rate = args.rate if args.rate is not None else config.workload.publish_rate
 
-    report = run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events, args.replay_qos, args.query_batch_size, args.query_batch_delay)
+    report = run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events, args.replay_qos)
     return 0 if report["ok"] else 1
 
 

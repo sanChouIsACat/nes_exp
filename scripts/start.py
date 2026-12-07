@@ -180,17 +180,7 @@ def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
         topology_path = config.exp_root / "experiment" / "topology.yaml"
         topology = yaml.safe_load(topology_path.read_text(encoding="utf-8")) if topology_path.is_file() else {}
         replay_speed = float((topology.get("data") or {}).get("acceleration", 60))
-    return runner.run(
-        config,
-        duration,
-        rate,
-        replay_data,
-        replay_speed,
-        args.replay_max_events,
-        args.replay_qos,
-        args.query_batch_size,
-        args.query_batch_delay,
-    )
+    return runner.run(config, duration, rate, replay_data, replay_speed, args.replay_max_events, args.replay_qos)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -219,8 +209,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replay-speed", type=float, help="event-time acceleration (default: data.acceleration, else 60)")
     parser.add_argument("--replay-max-events", type=int, default=0)
     parser.add_argument("--replay-qos", type=int, default=1, choices=(0, 1))
-    parser.add_argument("--query-batch-size", type=int, default=0, help="submit queries in batches of this size")
-    parser.add_argument("--query-batch-delay", type=float, default=0.0, help="seconds between query batches")
     args = parser.parse_args(argv)
 
     experiment = experiment_definition.build_experiment() if args.experiment else None
