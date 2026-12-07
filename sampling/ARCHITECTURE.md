@@ -46,3 +46,12 @@ To get a stable ~100% average, the broker must be sharded: run several Mosquitto
 instances, assign chargers/queries to brokers, run one replay publisher per broker,
 and one subscriber per broker. That change was **not completed**; the best validated
 configuration is still one Mosquitto with 83.8% average / 96.8% peak.
+
+## Multi-broker attempt (not enabled)
+
+A four-broker/four-replay version was implemented (`broker_count`, per-source/sink broker
+fields, per-broker subscribers and replay shards). In the A16/count=8 test `nes-cli start`
+exited with code 137 (OOM/killed) on the 30 GiB host before replay. The implementation is
+kept behind `Runtime.broker_count`, but the validated default is back to **1 broker**.
+
+Best validated result remains: 83.8% average / 96.8% peak CPU, 21.2 GiB RAM.
