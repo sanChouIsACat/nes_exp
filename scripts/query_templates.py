@@ -96,9 +96,9 @@ def agg_current(window_minutes: int):
 
 def session_total(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
     return (
-        "SELECT session_id, MAX(energy_kwh) AS total_energy FROM {source} "
+        f"SELECT session_id, MAX(energy_kwh) AS total_energy FROM {source} "
         "WHERE charger_id = '{charger}' GROUP BY session_id "
-        "WINDOW TUMBLING(ts, SIZE 15 DAYS) INTO {{sink}};",
+        "WINDOW TUMBLING(ts, SIZE 15 DAYS) INTO {sink};",
         (("session_id", "VARSIZED"), ("total_energy", "FLOAT64")),
     )
 
@@ -113,7 +113,7 @@ def compare_20m(source_a: str, source_b: str) -> tuple[str, tuple[tuple[str, str
         "WINDOW TUMBLING(ts, SIZE 20 MINUTES)) "
         "ON start_a = start_b "
         "WINDOW TUMBLING(start_a, start_b, SIZE 20 MINUTES) "
-        "HAVING suma > sumb + 200 INTO {{sink}};",
+        "HAVING suma > sumb + 200 INTO {sink};",
         (("start_a", "UINT64 NOT NULL"), ("suma", "FLOAT64"), ("sumb", "FLOAT64")),
     )
 
@@ -214,7 +214,7 @@ def assemble(
         name = source_name("series", charger, instance)
         if template == "session_total":
             sql, schema = session_total(name)
-            sql = sql.replace("{charger}", charger).replace("{sink}", sink)
+            sql = sql.replace("{charger}", charger.replace("-", "_")).replace("{sink}", sink)
         else:
             sql, schema = _window_template(template)(name)
             sql = sql.replace("{sink}", sink)

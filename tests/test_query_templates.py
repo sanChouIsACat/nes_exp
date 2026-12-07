@@ -51,7 +51,7 @@ class AssemblerTest(unittest.TestCase):
         query = templates.assemble("session_total", 1, CHARGERS, seed=1)[0]
         self.assertIn("MAX(energy_kwh)", query.sql)
         self.assertIn("GROUP BY session_id", query.sql)
-        self.assertIn(f"charger_id = '{query.sources[0]}'", query.sql)
+        self.assertIn(f"charger_id = '{query.sources[0].replace('-', '_')}'", query.sql)
         self.assertIn("SIZE 15 DAYS", query.sql)
 
     def test_comparison_uses_two_different_chargers_and_having(self) -> None:

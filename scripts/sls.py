@@ -284,7 +284,10 @@ def count_for(config: lib.Config, log_client, kind: str, query: str, since: int)
     return len(response.get_logs())
 
 
-def verify(config: lib.Config, query_id: str, experiment_id: str, since: int, timeout: float = 180.0) -> dict:
+def verify(config: lib.Config, query_id: str | list[str], experiment_id: str, since: int, timeout: float = 180.0) -> dict:
+    query_ids = [query_id] if isinstance(query_id, str) else list(query_id)
+    multi = len(query_ids) > 1
+    query_filter = f'experimentId: "{experiment_id}"' if multi else f'experimentId: "{experiment_id}" AND queryId: {query_ids[0]}' 
     """Polls SLS until every record kind and the run's query id show up, then reports what is there."""
     log_client = client(config)
     required = ("task", "pipeline", "placement", "payment", "node")
@@ -296,7 +299,7 @@ def verify(config: lib.Config, query_id: str, experiment_id: str, since: int, ti
             # Every kind goes to its own logstore; query-scoped kinds are filtered by experiment id and query id.
             counts = {
                 kind: count_for(
-                    config, log_client, kind, f'experimentId: "{experiment_id}" AND queryId: {query_id}', since
+                    config, log_client, kind, query_filter, since
                 )
                 for kind in ("task", "pipeline", "placement", "payment")
             }
@@ -322,7 +325,7 @@ def verify(config: lib.Config, query_id: str, experiment_id: str, since: int, ti
     lib.log(
         SCRIPT,
         f"SLS experiment {experiment_id} has {result['records']} records, "
-        f"{result['queryIdRecords']} for query {query_id}, types={counts}",
+        f"{result['queryIdRecords']} for {len(query_ids)} query/queries, types={counts}",
     )
     return result
 

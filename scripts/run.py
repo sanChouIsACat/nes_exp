@@ -109,7 +109,7 @@ def cli_home(config: lib.Config) -> str:
     return str(home)
 
 
-def submit_query(config: lib.Config) -> tuple[str, str]:
+def submit_query(config: lib.Config) -> tuple[list[str], str]:
     experiment_id = lib.read_experiment_id(config)
     lib.remove_container(CLI)
     result = lib.docker(
@@ -155,15 +155,15 @@ def submit_query(config: lib.Config) -> tuple[str, str]:
     output = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
         raise SystemExit(f"nes-cli start failed (exit {result.returncode}):\n{output[-4000:]}")
-    query_id = ""
-    for line in reversed(output.strip().splitlines()):
-        if QUERY_ID_PATTERN.match(line.strip()):
-            query_id = line.strip()
-            break
-    if not query_id:
-        raise SystemExit(f"could not read the query id from nes-cli:\n{output[-2000:]}")
-    lib.log(SCRIPT, f"query {query_id} started")
-    return query_id, output
+    query_ids = []
+    for line in output.splitlines():
+        candidate = line.strip()
+        if QUERY_ID_PATTERN.match(candidate) and candidate not in query_ids:
+            query_ids.append(candidate)
+    if not query_ids:
+        raise SystemExit(f"could not read any query id from nes-cli:\n{output[-2000:]}")
+    lib.log(SCRIPT, f"{len(query_ids)} queries started: {', '.join(query_ids)}")
+    return query_ids, output
 
 
 def stop_query(config: lib.Config, query_id: str) -> None:
@@ -253,7 +253,7 @@ def paid_temporary_workers(summary: dict) -> set[str]:
     }
 
 
-def verify(config: lib.Config, query_id: str, sink_messages: int, summary: dict, counts: dict[str, int], cluster) -> list[dict]:
+def verify(config: lib.Config, query_ids: list[str], sink_messages: int, summary: dict, counts: dict[str, int], cluster) -> list[dict]:
     def check(name: str, ok: bool, detail: str) -> dict:
         return {"name": name, "ok": bool(ok), "detail": detail}
 
@@ -269,6 +269,7 @@ def verify(config: lib.Config, query_id: str, sink_messages: int, summary: dict,
 
     task_queries = {entry["query"] for entry in summary.get("tasks", {}).values() or []}
     placement_queries = {entry["query"] for entry in summary.get("placement", {}).values() or []}
+    missing = [query_id for query_id in query_ids if query_id not in task_queries or query_id not in placement_queries]
     paid_workers = paid_temporary_workers(summary)
     losses = sum(entry.get("dropped", 0) for entry in summary.get("losses", {}).values() or [])
 
@@ -279,7 +280,7 @@ def verify(config: lib.Config, query_id: str, sink_messages: int, summary: dict,
         check("spool-placement-records", placements > 0, f"{placements} placement phase records"),
         check("spool-payment-records", payments > 0, f"{payments} payment records"),
         check("spool-node-records", nodes >= expected_nodes, f"{nodes} node records ({len(cluster.workers)} workers + coordinator)"),
-        check("query-id-joins", query_id in task_queries and query_id in placement_queries, f"tasks={sorted(task_queries)} placement={sorted(placement_queries)}"),
+        check("query-id-joins", not missing, f"{len(query_ids)} queries, missing={missing}"),
         check(
             "temporary-worker-paid",
             bool(paid_workers & temporary_workers),
@@ -300,7 +301,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     input_topics = cluster.input_topics()
     output_topics = cluster.output_topics()
     start_subscriber(config, output_topics)
-    query_id, query_output = submit_query(config)
+    query_ids, query_output = submit_query(config)
     if replay_data:
         start_replay(config, replay_data, replay_speed, replay_max_events)
     else:
@@ -309,12 +310,13 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     lib.log(SCRIPT, f"running for {duration:g}s")
     time.sleep(duration)
 
-    stop_query(config, query_id)
+    for query_id in query_ids:
+        stop_query(config, query_id)
     time.sleep(6.0)
 
     sls_result = {"ok": False, "records": 0, "counts": {}, "queryIdRecords": 0}
     if config.sls.enabled:
-        sls_result = sls.verify(config, query_id, experiment_id, started_at)
+        sls_result = sls.verify(config, query_ids, experiment_id, started_at)
 
     logs = collect_logs(config, query_output, cluster)
     for name, content in logs.items():
@@ -323,7 +325,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     sink_messages = count_sink_messages(logs[SUBSCRIBER], output_topics)
     summary = summarize(config)
     counts = spool_counts(config)
-    checks = verify(config, query_id, sink_messages, summary, counts, cluster)
+    checks = verify(config, query_ids, sink_messages, summary, counts, cluster)
     checks.append(
         {
             "name": "sls-logs-present",
@@ -334,7 +336,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
 
     report = {
         "experimentId": experiment_id,
-        "queryId": query_id,
+        "queryIds": query_ids,
         "durationSeconds": duration,
         "publishRate": rate,
         "sinkMessages": sink_messages,

@@ -22,15 +22,25 @@ from experiment_topology import build_network, load
 from query_templates import assemble
 
 
-def build_experiment(templates: tuple[str, ...] = ("agg_current_5m",), count: int = 1) -> Experiment:
+ALL_TEMPLATES = (
+    "agg_current_5m",
+    "agg_current_10m",
+    "agg_current_20m",
+    "session_total",
+    "compare_20m",
+    "normalize_ma",
+    "filter_low_current",
+)
+
+
+def build_experiment(templates: tuple[str, ...] = ALL_TEMPLATES, count: int = 2) -> Experiment:
     topology, specs = load()
     network = build_network(topology, specs)
     chargers = [node.name for node in network.nodes if node.role == "charger"]
     queries = []
     for index, template in enumerate(templates):
         queries.extend(assemble(template, count, chargers, seed=index + 1, namespace="exp"))
-    # NES streams need a direct worker link between adjacent operators. A query with one aggregation has only one
-    # intermediate operator, so a charger->cloud sink would need two hops; keep the smoke sink on the edge node.
-    sink_node = next(node.name for node in network.nodes if node.role == "edge")
-    cluster = build_cluster(network, queries, sink_node=sink_node)
+    # MGPA now supports multi-hop placement, so the sinks live on the cloud node and the operators between the
+    # charger source and the cloud sink are placed on the car/edge hops.
+    cluster = build_cluster(network, queries)
     return Experiment(cluster=cluster, coordinator=Coordinator(), config=ExperimentConfig())
