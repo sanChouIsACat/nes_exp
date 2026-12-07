@@ -86,6 +86,18 @@ class AcnDataTest(unittest.TestCase):
         self.assertGreaterEqual(len(sessions), 1)
         self.assertIn("total_kwh", sessions[0])
 
+    def test_changing_the_station_count_reprepares_the_cache(self) -> None:
+        write_session(self.root / "9-9-9-9-2019-10-01T00-00-00-000000.csv.gz", self.start, 10)
+        out = self.root / "out"
+        end = self.start + dt.timedelta(minutes=30)
+        first = acn_data.prepare(sorted(self.root.glob("*.csv.gz")), out, 1, self.start, end, "caltech", "Folder", force=True)
+        self.assertEqual(first["stations"], 1)
+        self.assertEqual(len(first["binding"]), 1)
+        second = acn_data.prepare(sorted(self.root.glob("*.csv.gz")), out, 3, self.start, end, "caltech", "Folder", force=False)
+        self.assertEqual(second["stations"], 3)
+        self.assertEqual(len(second["binding"]), 3)
+        self.assertEqual(len(second["counts"]), 3)
+
     def test_manifest_is_reused(self) -> None:
         out = self.root / "out"
         end = self.start + dt.timedelta(minutes=30)

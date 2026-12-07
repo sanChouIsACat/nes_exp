@@ -161,7 +161,7 @@ The experiment is defined by three orthogonal YAML files and run with `--experim
 | File | Contents |
 |---|---|
 | `experiment/topology.yaml` | `stations` (A), `cars_per_station` (B), `edge_nodes` (C), `cloud_nodes` (D), `sink_cloud`, and the ACN `data` block (`site`, `folder`, `start`, `window_days`, `acceleration`) |
-| `experiment/specs.yaml` | charger spec set E, car spec set F, edge spec G, cloud spec H (CPU, memory GB, up/down Mbps), `alpha`, `capacity_memory_fraction` |
+| `experiment/specs.yaml` | charger spec set E, car spec set F, edge spec G, cloud spec H (CPU, memory GB, up/down Mbps), `alpha`, `capacity_memory_fraction`, and the uniform operator demand `operator_demand.compute` (F_o, NES compute units) / `operator_demand.memory_bytes` (M_o, bytes; 0 = no memory constraint) |
 | `experiment/queries.yaml` | query groups: template name + instance count (`count`), plus the assembler seed |
 
 The generated network is the flow-DAG approximation of the three-layer topology:
@@ -218,6 +218,11 @@ data:
   window_days: 15
   acceleration: 60
 ```
+
+`stations` (A) is part of the prepared-directory name and of the cache-shape check. Changing A re-slices and
+re-binds the same ACN folder (it does **not** download another site); if A exceeds the distinct stationIDs in the
+folder, IDs are reused cyclically. Changing `site`/`folder` makes the prepare stage sparse-checkout that folder
+(downloading it if the clone does not have it yet).
 
 The start time is deliberately **18:00 UTC, not midnight**: charger 1 is idle until mid-afternoon on 2019-10-02, so
 a midnight start leaves the charger-2 queries without tuples for the first hours. With 18:00 both chargers emit from

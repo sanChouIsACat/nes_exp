@@ -49,6 +49,7 @@ def build_cluster(
     queries: list[AssembledQuery],
     broker: str = BROKER_PLACEHOLDER,
     sink_node: str | None = None,
+    operator_demand: dict | None = None,
 ) -> Cluster:
     workers = {node.name: _worker(node) for node in network.nodes}
 
@@ -104,5 +105,9 @@ def build_cluster(
         )
 
     links = tuple(Link(src=edge.src, dst=edge.dst, bandwidth=f"{edge.bandwidth_mbps}mbit") for edge in network.edges)
-    cluster = Cluster(workers=tuple(nodes), links=links, queries=tuple(query.sql for query in queries))
+    optimizer = {"placement_strategy": "MGPA", "beta": 0.5, "alpha_bar": 1.0, "bid_step": 0.1}
+    if operator_demand:
+        optimizer["operator_compute_demand"] = int(operator_demand.get("compute", 1))
+        optimizer["operator_memory_demand"] = int(operator_demand.get("memory_bytes", 0))
+    cluster = Cluster(workers=tuple(nodes), links=links, queries=tuple(query.sql for query in queries), optimizer=optimizer)
     return cluster.validate()

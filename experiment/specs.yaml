@@ -17,3 +17,8 @@ alpha:
   cloud: 1.0
 # NES capacity mapping (Q14): threads = cpu cores, buffer memory = fraction * RAM.
 capacity_memory_fraction: 0.5
+
+# Per-operator demand passed to the NES optimizer (F_o / M_o, uniform over all operators).
+operator_demand:
+  compute: 1          # F_o (compute units); NES default 1
+  memory_bytes: 0     # M_o (bytes); zero means no memory constraint

@@ -63,6 +63,12 @@ class ExperimentClusterTest(unittest.TestCase):
         sinks = [sink for worker in cluster.workers for sink in worker.sinks]
         self.assertEqual([sink.config["topic"] for sink in sinks], [f"filter_low_current_0"])
 
+    def test_operator_demand_reaches_the_optimizer(self) -> None:
+        queries = assemble("agg_current_5m", 1, self.chargers, seed=1, namespace="n")
+        cluster = build_cluster(self.network, queries, operator_demand={"compute": 2, "memory_bytes": 1048576})
+        self.assertEqual(cluster.optimizer["operator_compute_demand"], 2)
+        self.assertEqual(cluster.optimizer["operator_memory_demand"], 1048576)
+
     def test_capacity_mapping(self) -> None:
         queries = assemble("agg_current_5m", 1, self.chargers, seed=1, namespace="n")
         cluster = build_cluster(self.network, queries)

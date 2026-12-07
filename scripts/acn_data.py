@@ -147,7 +147,17 @@ def prepare(
 ) -> dict:
     manifest_path = out_dir / "manifest.json"
     if manifest_path.is_file() and not force:
-        return json.loads(manifest_path.read_text(encoding="utf-8"))
+        cached = json.loads(manifest_path.read_text(encoding="utf-8"))
+        window = cached.get("window") or {}
+        same_shape = (
+            int(cached.get("stations", -1)) == int(stations)
+            and cached.get("site") == site
+            and cached.get("folder") == folder
+            and window.get("start") == start.strftime(WINDOW_FORMAT)
+            and window.get("end") == end.strftime(WINDOW_FORMAT)
+        )
+        if same_shape:
+            return cached
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "series").mkdir(exist_ok=True)

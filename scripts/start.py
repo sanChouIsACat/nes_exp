@@ -73,7 +73,13 @@ def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
     )
     days = int(data.get("window_days", 15))
     end = start + dt.timedelta(days=days)
-    output = config.exp_root / "data" / "acn" / "prepared" / f"{site}-{folder}-{start.strftime('%Y%m%d-%H%M')}-{days}d"
+    output = (
+        config.exp_root
+        / "data"
+        / "acn"
+        / "prepared"
+        / f"{site}-{folder}-{start.strftime('%Y%m%d-%H%M')}-{days}d-a{int(topology['stations'])}"
+    )
     if args.data_files:
         source = Path(args.data_files)
     else:
