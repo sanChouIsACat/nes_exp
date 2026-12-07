@@ -62,6 +62,7 @@ class Source:
     config: dict = field(
         default_factory=lambda: {"server_uri": "{broker}", "topic": "nes/input", "client_id": "nes-source", "qos": 1}
     )
+    broker: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,7 @@ class Sink:
             "qos": 1,
         }
     )
+    broker: str | None = None
 
 
 @dataclass(frozen=True)
