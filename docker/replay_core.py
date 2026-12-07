@@ -65,17 +65,20 @@ def _binary_events(path: Path):
             yield Event(ts_ms, topic, payload)
 
 
-def iter_events(data_dir: Path, series_prefix: str = "acn", session_prefix: str = "acn"):
+def iter_events(data_dir: Path, series_prefix: str = "acn", session_prefix: str = "acn", chargers: set[str] | None = None):
     """Yields events from all CSV streams in timestamp order without loading them all."""
     streams = []
-    binary_series = sorted((data_dir / "series").glob("*.bin"))
+    def selected(path: Path) -> bool:
+        return chargers is None or path.stem in chargers
+
+    binary_series = sorted(path for path in (data_dir / "series").glob("*.bin") if selected(path))
     if binary_series:
         streams.extend(_binary_events(path) for path in binary_series)
     else:
-        for path in sorted((data_dir / "series").glob("*.csv")):
+        for path in sorted(path for path in (data_dir / "series").glob("*.csv") if selected(path)):
             streams.append(_file_events(path, f"{series_prefix}/{path.stem}/series"))
     for kind, suffix, prefix in (("sessions", "session", session_prefix), ("tariff", "tariff", session_prefix)):
-        for path in sorted((data_dir / kind).glob("*.csv")):
+        for path in sorted(path for path in (data_dir / kind).glob("*.csv") if selected(path)):
             streams.append(_file_events(path, f"{prefix}/{path.stem}/{suffix}"))
     yield from heapq.merge(*streams, key=lambda event: (event.ts_ms, event.topic))
 

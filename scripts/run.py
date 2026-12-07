@@ -50,6 +50,7 @@ PUBLISHER = "nes-exp-publisher"
 CLI = "nes-exp-cli"
 QUERY_ID_PATTERN = re.compile(r"^[a-z]+_[a-z]+_\d+$")
 REPLAY = "nes-exp-replay"
+REPLAY_NAMES: list[str] = []
 
 
 def require_environment(config: lib.Config, cluster) -> None:
@@ -70,15 +71,29 @@ def start_subscriber(config: lib.Config, topics: list[str]) -> None:
     lib.log(SCRIPT, f"subscribed to {', '.join(topics)}")
 
 
-def start_replay(config: lib.Config, data: str, speed: float, max_events: int, qos: int = 1) -> None:
-    lib.remove_container(REPLAY)
-    lib.docker(
-        "run", "-d", "--name", REPLAY, "--network", config.runtime.network,
-        "-v", f"{data}:/data:ro",
-        "nes-exp-replay:local", "--data", "/data", "--broker", config.runtime.broker_host,
-        "--speed", str(speed), "--max-events", str(max_events), "--qos", str(qos), capture=True,
-    )
-    lib.log(SCRIPT, f"replaying {data} at {speed:g}x (max events: {max_events or 'all'})")
+def _replay_chargers(config: lib.Config) -> list[str]:
+    return sorted(worker.name for worker in config.cluster.workers if worker.name.startswith("charger-"))
+
+
+def start_replay(config: lib.Config, data: str, speed: float, max_events: int, qos: int = 1, shards: int = 1) -> None:
+    """Starts one publisher per charger shard so the broker is fed by several clients in parallel."""
+    global REPLAY_NAMES
+    REPLAY_NAMES = []
+    chargers = _replay_chargers(config)
+    shards = max(1, min(shards, len(chargers)))
+    groups = [chargers[index::shards] for index in range(shards)]
+    for index, group in enumerate(groups):
+        name = REPLAY if shards == 1 else f"{REPLAY}-{index}"
+        REPLAY_NAMES.append(name)
+        lib.remove_container(name)
+        lib.docker(
+            "run", "-d", "--name", name, "--network", config.runtime.network,
+            "-v", f"{data}:/data:ro",
+            "nes-exp-replay:local", "--data", "/data", "--broker", config.runtime.broker_host,
+            "--speed", str(speed), "--max-events", str(max_events), "--qos", str(qos),
+            "--chargers", ",".join(group), capture=True,
+        )
+    lib.log(SCRIPT, f"replaying {data} at {speed:g}x with {shards} shard(s) (max events: {max_events or 'all'})")
 
 
 def start_publisher(config: lib.Config, rate: float, topics: list[str]) -> None:
@@ -205,7 +220,7 @@ def stop_query(config: lib.Config, query_id: str) -> None:
 
 def collect_logs(config: lib.Config, query_output: str, cluster) -> dict[str, str]:
     logs = {"cli": query_output}
-    for name in (SUBSCRIBER, PUBLISHER, REPLAY):
+    for name in (SUBSCRIBER, PUBLISHER, *REPLAY_NAMES):
         result = lib.docker("logs", name, check=False, capture=True)
         logs[name] = (result.stdout or "") + (result.stderr or "")
         lib.remove_container(name)
@@ -392,7 +407,7 @@ def verify(config: lib.Config, query_ids: list[str], sink_messages: int, summary
     ]
 
 
-def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0, replay_qos: int = 1) -> dict:
+def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0, replay_qos: int = 1, replay_shards: int = 1) -> dict:
     cluster = config.cluster
     require_environment(config, cluster)
     lib.ensure_directories(config)
@@ -405,7 +420,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     start_subscriber(config, output_topics)
     query_ids, query_output = submit_query(config)
     if replay_data:
-        start_replay(config, replay_data, replay_speed, replay_max_events, replay_qos)
+        start_replay(config, replay_data, replay_speed, replay_max_events, replay_qos, replay_shards)
     else:
         start_publisher(config, rate, input_topics)
 
@@ -480,6 +495,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replay-speed", type=float, default=600.0)
     parser.add_argument("--replay-max-events", type=int, default=0)
     parser.add_argument("--replay-qos", type=int, default=1, choices=(0, 1))
+    parser.add_argument("--replay-shards", type=int, default=1)
     args = parser.parse_args(argv)
 
     experiment = experiment_definition.build_experiment() if args.experiment else None
@@ -487,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     duration = args.duration if args.duration is not None else config.workload.duration_seconds
     rate = args.rate if args.rate is not None else config.workload.publish_rate
 
-    report = run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events, args.replay_qos)
+    report = run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events, args.replay_qos, args.replay_shards)
     return 0 if report["ok"] else 1
 
 

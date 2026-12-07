@@ -44,9 +44,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--speed", type=float, required=True, help="event-time seconds per wall-clock second")
     parser.add_argument("--max-events", type=int, default=0, help="stop after N events (smoke)")
     parser.add_argument("--qos", type=int, default=1)
+    parser.add_argument("--chargers", default="", help="comma-separated charger subset for a shard")
     args = parser.parse_args(argv)
 
-    events = schedule(iter_events(args.data), args.speed, args.max_events)
+    chargers = {item for item in args.chargers.split(",") if item} or None
+    events = schedule(iter_events(args.data, chargers=chargers), args.speed, args.max_events)
     try:
         first_event = next(events)
     except StopIteration:
