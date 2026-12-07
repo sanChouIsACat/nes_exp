@@ -69,9 +69,17 @@ class Workload:
     duration_seconds: float = 15.0
 
 
+def _default_nes_repo() -> Path:
+    for name in ("nes_kernel", "nebulastream"):
+        candidate = EXP_ROOT.parent / name
+        if (candidate / "CMakeLists.txt").is_file():
+            return candidate
+    return EXP_ROOT.parent / "nebulastream"
+
+
 @dataclass(frozen=True)
 class Runtime:
-    nes_repo: Path = EXP_ROOT.parent / "nebulastream"
+    nes_repo: Path = field(default_factory=_default_nes_repo)
     build_dir: str = "cmake-build-debug"
     dev_image: str = "nebulastream/nes-development:local"
     runtime_image: str = "nes-exp-runtime:local"
