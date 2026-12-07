@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--chargers", default="", help="comma-separated charger subset for a shard")
     args = parser.parse_args(argv)
 
-    chargers = {item for item in args.chargers.split(",") if item} or None
+    chargers = {item.replace("-", "_") for item in args.chargers.split(",") if item} or None
     events = schedule(iter_events(args.data, chargers=chargers), args.speed, args.max_events)
     try:
         first_event = next(events)
