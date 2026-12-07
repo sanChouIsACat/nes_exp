@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import acn_data
+import data_process
 
 HEADER = ["", "Charging Current (A)", "Actual Pilot (A)", "Voltage (V)", "Charging State", "Energy Delivered (kWh)", "Power (kW)"]
 
@@ -58,6 +59,36 @@ class StationSelectionTest(unittest.TestCase):
     def test_lexicographic_selection(self) -> None:
         binding, _ = acn_data.select_sessions([("f1", {"b": ["1"], "a": ["2", "3"]})], 2, "lexicographic")
         self.assertEqual(binding, {"charger_1": "a", "charger_2": "b"})
+
+
+class DataProcessTest(unittest.TestCase):
+    def test_fill_and_oversample(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = root / "raw"
+            for name in ("series", "sessions", "tariff"):
+                (raw / name).mkdir(parents=True)
+            start = dt.datetime(2019, 10, 2, 18, 0, tzinfo=dt.timezone.utc)
+            (raw / "manifest.json").write_text(
+                json.dumps({"window": {"start": "2019-10-02T18:00:00Z", "end": "2019-10-02T19:00:00Z"}}),
+                encoding="utf-8",
+            )
+            rows = [[int((start + dt.timedelta(seconds=i * 4)).timestamp() * 1000), "charger_1", "s1", 10.0, 20.0, 10000.0, 20000.0, 210.0, 0.1 * i, 2.0] for i in range(5)]
+            with (raw / "series" / "charger_1.csv").open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["ts", "charger_id", "session_id", "current_a", "pilot_a", "current_ma", "pilot_ma", "voltage_v", "energy_kwh", "power_kw"])
+                writer.writerows(rows)
+            with (raw / "sessions" / "charger_1.csv").open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["ts", "charger_id", "session_id", "total_kwh", "start_ms", "end_ms"])
+                writer.writerow([rows[0][0], "charger_1", "s1", 0.4, rows[0][0], rows[-1][0]])
+            with (raw / "tariff" / "charger_1.csv").open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["ts", "charger_id", "price_per_kwh"])
+                writer.writerow([rows[0][0], "charger_1", 0.6])
+            manifest = data_process.process(raw, raw.parent / "out", oversample_ms=1000)
+            self.assertGreater(manifest["counts"]["charger_1"]["sessions"], 1)
+            self.assertGreater(manifest["counts"]["charger_1"]["seriesRows"], 100)
 
 
 class AcnDataTest(unittest.TestCase):

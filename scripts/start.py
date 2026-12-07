@@ -35,6 +35,7 @@ from pathlib import Path
 
 import acn_data
 import build
+import data_process
 import cleanup
 import env
 import experiment_definition
@@ -154,7 +155,7 @@ def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
 
 
 def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
-    lib.log(SCRIPT, "stage 1/4: build")
+    lib.log(SCRIPT, "stage 1/5: build")
     if args.no_build:
         build.verify_image(config)
     else:
@@ -162,17 +163,27 @@ def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
         build.build_image(config)
         build.verify_image(config)
 
-    lib.log(SCRIPT, "stage 2/4: prepare ACN data")
+    lib.log(SCRIPT, "stage 2/5: prepare ACN data")
     replay_data = prepare_data(config, args)
+    if replay_data and not args.skip_processing:
+        lib.log(SCRIPT, f"stage 3/5: process data (fill gaps, oversample {args.oversample_ms} ms)")
+        processed = data_process.process(
+            Path(replay_data),
+            Path(f"{replay_data}-fill{'-os' + str(args.oversample_ms) if args.oversample_ms > 0 else ''}"),
+            args.oversample_ms,
+            args.force_download,
+        )
+        replay_data = str(Path(f"{replay_data}-fill{'-os' + str(args.oversample_ms) if args.oversample_ms > 0 else ''}"))
+        lib.log(SCRIPT, f"processed rows: {sum(v['seriesRows'] for v in processed['counts'].values())}")
 
     if args.prepare_only:
         lib.log(SCRIPT, f"prepare-only: {replay_data}")
         return {"ok": True, "prepared": replay_data, "prepareOnly": True}
 
-    lib.log(SCRIPT, "stage 3/4: environment")
+    lib.log(SCRIPT, "stage 4/5: environment")
     env.up(config, args.experiment_id)
 
-    lib.log(SCRIPT, "stage 4/4: run")
+    lib.log(SCRIPT, "stage 5/5: run")
     duration = args.duration if args.duration is not None else config.workload.duration_seconds
     rate = args.rate if args.rate is not None else config.workload.publish_rate
     replay_speed = args.replay_speed
@@ -200,7 +211,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="allow network access to fetch missing ACN sessions/folders; without it a cache miss is an error",
     )
-    parser.add_argument("--prepare-only", action="store_true", help="run build + prepare, then stop before the environment")
+    parser.add_argument("--prepare-only", action="store_true", help="run build + prepare + processing, then stop before the environment")
+    parser.add_argument("--skip-processing", action="store_true", help="replay the raw prepared data without gap filling/oversampling")
+    parser.add_argument("--oversample-ms", type=int, default=0, help="resample every session at this interval in ms (0 = original)")
     parser.add_argument(
         "--force-download",
         action="store_true",
