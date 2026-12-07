@@ -135,7 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-seconds", type=float, default=4800.0)
     parser.add_argument("--query-count", type=int, help="override every query group's instance count")
     parser.add_argument("--replay-qos", type=int, default=1, choices=(0, 1))
-    parser.add_argument("--replay-shards", type=int, default=1)
+    parser.add_argument("--replay-shards", type=int, default=0)
+    parser.add_argument("--query-batch-size", type=int, default=0)
+    parser.add_argument("--query-batch-delay", type=float, default=0.5)
     parser.add_argument("--download-first", action="store_true", help="allow the first prepare to fetch ACN data")
     parser.add_argument("--out", type=Path, default=ROOT / "artifacts" / "sampling")
     args = parser.parse_args(argv)
@@ -182,7 +184,9 @@ def main(argv: list[str] | None = None) -> int:
                     run_args = [sys.executable, "scripts/start.py", "--no-build", "--experiment",
                                 "--replay-speed", str(acceleration), "--replay-max-events", "0",
                                 "--duration", str(args.duration), "--replay-qos", str(args.replay_qos),
-                                "--replay-shards", str(args.replay_shards)]
+                                "--replay-shards", str(args.replay_shards),
+                                "--query-batch-size", str(args.query_batch_size),
+                                "--query-batch-delay", str(args.query_batch_delay)]
                     report_path = ROOT / "artifacts" / "report.json"
                     report_path.unlink(missing_ok=True)
                     sampler = Sampler(); sampler.start()
