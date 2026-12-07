@@ -64,3 +64,11 @@ with about 18 GiB used. Query startup, not the broker count, exceeds the 30 GiB 
 the next step before re-testing multi-broker CPU.
 
 Best validated: one broker, 83.8% average / 96.8% peak.
+
+## Batched query start + two brokers
+
+Re-added optional `--query-batch-size` (default 0). With 2 brokers, batch size 8:
+batches 0..6 started, then a batch hit `nes-cli start` exit 137. Query-start memory
+still accumulates across batches; the 30 GiB host cannot hold 104 concurrent queries
+of this mix even when submitted in groups. The single-broker default remains the
+validated configuration (83.8% avg / 96.8% peak).
