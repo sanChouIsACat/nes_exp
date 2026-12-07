@@ -72,3 +72,11 @@ batches 0..6 started, then a batch hit `nes-cli start` exit 137. Query-start mem
 still accumulates across batches; the 30 GiB host cannot hold 104 concurrent queries
 of this mix even when submitted in groups. The single-broker default remains the
 validated configuration (83.8% avg / 96.8% peak).
+
+## Batch size 4 + two brokers
+
+With `NES_BROKER_COUNT=2` and batch size 4, batches 0..6 (56 queries) started, then
+`nes-cli start` was killed again (exit 137). The 30 GiB host cannot accumulate the
+query-start memory for 104 queries when two brokers are present, even at small batch
+sizes. Multi-broker remains disabled; the single-broker result (83.8% avg / 96.8% peak)
+is the best validated configuration.
