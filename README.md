@@ -207,8 +207,11 @@ all containers compete for fewer cores and the nominal quotas cannot be delivere
    `artifacts/manifest.json`.
 
 ```bash
-# Full run: build + download/cache + environment + 14 queries (7 templates x 2) + checks
-python3 scripts/start.py --experiment --replay-speed 60 --replay-max-events 3600 --duration 40
+# First run (or a new window): explicitly allow the one-time fetch
+python3 scripts/start.py --experiment --download --prepare-only
+
+# Full run after the data is cached: no network access for the ACN data
+python3 scripts/start.py --experiment --no-build --replay-speed 60 --replay-max-events 3600 --duration 40
 
 # Reuse the binaries, the cached data and a local ACN folder
 python3 scripts/start.py --no-build --experiment   --data-files "/path/to/ACN-Data-Static/time series data/office_01/Parking_Lot_01"   --replay-speed 60 --replay-max-events 3600 --duration 40

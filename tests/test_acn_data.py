@@ -117,6 +117,23 @@ class AcnDataTest(unittest.TestCase):
         self.assertEqual(len(second["binding"]), 3)
         self.assertEqual(len(second["counts"]), 3)
 
+    def test_prepared_dir_ready_is_idempotent(self) -> None:
+        out = self.root / "prepared"
+        (out / "series").mkdir(parents=True)
+        (out / "sessions").mkdir()
+        for index in (1, 2):
+            (out / "series" / f"charger_{index}.csv").write_text("ts,current_a\n1,2\n", encoding="utf-8")
+            (out / "sessions" / f"charger_{index}.csv").write_text("ts,total_kwh\n1,2\n", encoding="utf-8")
+        self.assertTrue(acn_data.prepared_dir_ready(out, 2))
+        self.assertFalse(acn_data.prepared_dir_ready(out, 3))
+        (out / "series" / "charger_2.csv").write_text("", encoding="utf-8")
+        self.assertFalse(acn_data.prepared_dir_ready(out, 2))
+
+    def test_clone_lazy_refuses_a_cache_miss_without_download(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                acn_data.clone_lazy(Path(tmp) / "cache", "caltech", allow_download=False)
+
     def test_manifest_is_reused(self) -> None:
         out = self.root / "out"
         end = self.start + dt.timedelta(minutes=30)

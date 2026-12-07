@@ -89,19 +89,25 @@ def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
         / f"{site}-{'+'.join(folders)}-{start.strftime('%Y%m%d-%H%M')}-{days}d-a{stations}"
     )
 
-    # Reuse the prepared slice without touching git when the shape already matches.
-    manifest_path = output / "manifest.json"
-    if manifest_path.is_file() and not args.force_download:
-        cached = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if (
-            int(cached.get("stations", -1)) == stations
-            and cached.get("site") == site
-            and cached.get("folders") == folders
-            and (cached.get("window") or {}).get("start") == start.strftime("%Y-%m-%dT%H:%M:%SZ")
-            and (cached.get("window") or {}).get("end") == end.strftime("%Y-%m-%dT%H:%M:%SZ")
-        ):
+    # Prepare is idempotent: if the prepared directory already contains all charger streams, we are done before
+    # touching git or the network, even if the manifest was lost.
+    if not args.force_download:
+        if acn_data.prepared_dir_ready(output, stations):
             lib.log(SCRIPT, f"reusing prepared data at {output}")
             return str(output)
+        manifest_path = output / "manifest.json"
+        if manifest_path.is_file():
+            cached = json.loads(manifest_path.read_text(encoding="utf-8"))
+            cached_folders = cached.get("folders")
+            if (
+                int(cached.get("stations", -1)) == stations
+                and cached.get("site") == site
+                and (cached_folders is None or cached_folders == folders)
+                and (cached.get("window") or {}).get("start") == start.strftime("%Y-%m-%dT%H:%M:%SZ")
+                and (cached.get("window") or {}).get("end") == end.strftime("%Y-%m-%dT%H:%M:%SZ")
+            ):
+                lib.log(SCRIPT, f"reusing prepared manifest at {output}")
+                return str(output)
 
     if args.data_files:
         source = Path(args.data_files)
@@ -109,10 +115,10 @@ def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
         lib.log(SCRIPT, f"preparing {len(files)} files from --data-files {source} (no folder fallback)")
         manifest = acn_data.prepare(files, output, stations, start, end, site, folders[0], args.force_download)
     else:
-        repo = acn_data.clone_lazy(config.exp_root / "data" / "acn", site)
+        repo = acn_data.clone_lazy(config.exp_root / "data" / "acn", site, allow_download=args.download)
         indexed = []
         for folder in folders:
-            paths = acn_data.folder_session_paths(repo, site, folder)
+            paths = acn_data.folder_session_paths(repo, site, folder, allow_download=args.download)
             index = acn_data.index_window(paths, start, end)
             indexed.append((folder, index))
             lib.log(
@@ -120,7 +126,7 @@ def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
                 f"{folder}: {sum(len(files) for files in index.values())} sessions across {len(index)} stations",
             )
         binding, picked = acn_data.select_sessions(indexed, stations, selection_mode)
-        files = acn_data.materialize(repo, picked)
+        files = acn_data.materialize(repo, picked, allow_download=args.download)
         selection = [
             {"folder": folder, "station": station, "charger": f"charger_{index + 1}", "sessions": len(session_files)}
             for index, (folder, station, session_files) in enumerate(picked)
@@ -159,6 +165,10 @@ def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
     lib.log(SCRIPT, "stage 2/4: prepare ACN data")
     replay_data = prepare_data(config, args)
 
+    if args.prepare_only:
+        lib.log(SCRIPT, f"prepare-only: {replay_data}")
+        return {"ok": True, "prepared": replay_data, "prepareOnly": True}
+
     lib.log(SCRIPT, "stage 3/4: environment")
     env.up(config, args.experiment_id)
 
@@ -185,7 +195,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--experiment", action="store_true", help="use experiment/topology.yaml")
     parser.add_argument("--replay-data", help="prepared ACN directory to replay (skips the download/prepare stage)")
     parser.add_argument("--data-files", help="existing ACN folder to parse instead of cloning the static snapshot")
-    parser.add_argument("--force-download", action="store_true", help="ignore the prepared-data manifest cache")
+    parser.add_argument(
+        "--download",
+        action="store_true",
+        help="allow network access to fetch missing ACN sessions/folders; without it a cache miss is an error",
+    )
+    parser.add_argument("--prepare-only", action="store_true", help="run build + prepare, then stop before the environment")
+    parser.add_argument(
+        "--force-download",
+        action="store_true",
+        help="ignore the prepared-data manifest and re-slice from the local cache (add --download to fetch misses)",
+    )
     parser.add_argument("--replay-speed", type=float, help="event-time acceleration (default: data.acceleration, else 60)")
     parser.add_argument("--replay-max-events", type=int, default=0)
     args = parser.parse_args(argv)
@@ -212,7 +232,9 @@ def main(argv: list[str] | None = None) -> int:
             lib.log(SCRIPT, "cleaning up")
             cleanup.down(config)
 
-    if report:
+    if report.get("prepareOnly"):
+        lib.log(SCRIPT, f"prepared data: {report.get('prepared')} (no environment was started)")
+    elif report:
         lib.log(SCRIPT, f"result: {'PASS' if report.get('ok') else 'FAIL'} ({config.artifacts_dir / 'report.json'})")
     return exit_code
 

@@ -38,6 +38,7 @@ import csv
 import datetime as dt
 import gzip
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -137,24 +138,60 @@ def clone_static(cache: Path, site: str, folder: str) -> Path:
 
 
 
-def clone_lazy(cache: Path, site: str) -> Path:
-    """Partial clone without checkout: trees only, blobs are fetched for the selected sessions on demand."""
+def _git_env(allow_download: bool) -> dict[str, str]:
+    env = os.environ.copy()
+    if not allow_download:
+        # A partial clone otherwise lazily fetches missing blobs from the public server. Cache-only runs must never
+        # touch the network; a cache miss fails with a clear message instead.
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def prepared_dir_ready(out_dir: Path, stations: int) -> bool:
+    """Idempotency check: every charger already has a non-empty series and sessions file."""
+    series = sorted((out_dir / "series").glob("*.csv")) if (out_dir / "series").is_dir() else []
+    sessions = sorted((out_dir / "sessions").glob("*.csv")) if (out_dir / "sessions").is_dir() else []
+    if len(series) < stations or len(sessions) < stations:
+        return False
+    for path in series:
+        try:
+            if path.stat().st_size == 0:
+                return False
+            with path.open(encoding="utf-8") as stream:
+                next(stream, None)  # header
+                if not stream.readline():
+                    return False
+        except OSError:
+            return False
+    return True
+
+
+def clone_lazy(cache: Path, site: str, allow_download: bool = False) -> Path:
+    """Returns the partial clone; creates it only when `allow_download` is explicitly set."""
     repo = cache / "ACN-Data-Static"
     if not (repo / ".git").exists():
+        if not allow_download:
+            raise FileNotFoundError(
+                f"ACN data cache not found at {repo}; run the prepare stage once with --download "
+                "(or use --data-files/--replay-data) instead of hitting the public server again"
+            )
         repo.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             ["git", "clone", "--depth", "1", "--filter=blob:none", "--no-checkout", REPO_URL, str(repo)],
             check=True,
+            env=_git_env(True),
         )
     return repo
 
 
-def folder_session_paths(repo: Path, site: str, folder: str) -> list[str]:
+def folder_session_paths(repo: Path, site: str, folder: str, allow_download: bool = False) -> list[str]:
     result = subprocess.run(
         ["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "HEAD", f"time series data/{site}/{folder}"],
         check=True,
         capture_output=True,
         text=True,
+        env=_git_env(allow_download),
     )
     return [line for line in result.stdout.splitlines() if line.endswith(".csv.gz")]
 
@@ -199,12 +236,22 @@ def select_sessions(
     return binding, picked
 
 
-def materialize(repo: Path, picked: list[tuple[str, str, list[str]]]) -> list[Path]:
-    """Fetches only the selected session blobs and checks them out (partial clone on-demand)."""
+def materialize(repo: Path, picked: list[tuple[str, str, list[str]]], allow_download: bool = False) -> list[Path]:
+    """Checks out the selected sessions; in cache-only mode a missing blob fails instead of fetching it."""
     paths = list(dict.fromkeys(path for _, _, files in picked for path in files))
     for start in range(0, len(paths), 200):
         chunk = paths[start : start + 200]
-        subprocess.run(["git", "-C", str(repo), "checkout", "HEAD", "--", *chunk], check=True)
+        try:
+            subprocess.run(
+                ["git", "-C", str(repo), "checkout", "HEAD", "--", *chunk],
+                check=True,
+                env=_git_env(allow_download),
+            )
+        except subprocess.CalledProcessError as error:
+            raise FileNotFoundError(
+                "the requested ACN sessions are not in the local partial clone; re-run with --download once "
+                "to fetch them from the public server"
+            ) from error
     return [repo / path for path in paths]
 
 def prepare(
