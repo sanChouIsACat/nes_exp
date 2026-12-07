@@ -2,9 +2,8 @@
 seed: 1
 
 # Layer sizes (the variables from the experiment description).
-stations: auto         # A: explicit number, or auto = up to max_stations
-max_stations: 8        # resource cap used when stations: auto
-station_selection: busiest  # busiest first, then lexicographic for ties
+stations: 8            # A: specified by the experimenter (change this value)
+station_selection: busiest  # busiest stations first; fallback folders fill the remainder
 cars_per_station: 1    # B
 edge_nodes: 1          # C  (must be <= stations)
 cloud_nodes: 1         # D

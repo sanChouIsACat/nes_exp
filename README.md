@@ -160,7 +160,7 @@ The experiment is defined by three orthogonal YAML files and run with `--experim
 
 | File | Contents |
 |---|---|
-| `experiment/topology.yaml` | `stations` (A: a number or `auto`), `max_stations` (the auto cap), `station_selection` (`busiest`/`lexicographic`), `cars_per_station` (B), `edge_nodes` (C), `cloud_nodes` (D), `sink_cloud`, and the ACN `data` block (`site`, `folders`, `start`, `window_days`, `acceleration`) |
+| `experiment/topology.yaml` | `stations` (A, specified by the experimenter), `station_selection` (`busiest`/`lexicographic`), `cars_per_station` (B), `edge_nodes` (C), `cloud_nodes` (D), `sink_cloud`, and the ACN `data` block (`site`, `folders`, `start`, `window_days`, `acceleration`) |
 | `experiment/specs.yaml` | charger spec set E, car spec set F, edge spec G, cloud spec H (CPU, memory GB, up/down Mbps), `alpha`, `capacity_memory_fraction`, and the uniform operator demand `operator_demand.compute` (F_o, NES compute units) / `operator_demand.memory_bytes` (M_o, bytes; 0 = no memory constraint) |
 | `experiment/queries.yaml` | query groups: template name + instance count (`count`), plus the assembler seed |
 
