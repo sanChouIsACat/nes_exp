@@ -55,3 +55,12 @@ exited with code 137 (OOM/killed) on the 30 GiB host before replay. The implemen
 kept behind `Runtime.broker_count`, but the validated default is back to **1 broker**.
 
 Best validated result remains: 83.8% average / 96.8% peak CPU, 21.2 GiB RAM.
+
+## Two-broker follow-up
+
+A two-broker run (`NES_BROKER_COUNT=2`) also hit `nes-cli start` exit 137 before replay,
+with about 18 GiB used. Query startup, not the broker count, exceeds the 30 GiB host at
+104 concurrent queries when the broker layout changes. Paced/batched query submission is
+the next step before re-testing multi-broker CPU.
+
+Best validated: one broker, 83.8% average / 96.8% peak.
