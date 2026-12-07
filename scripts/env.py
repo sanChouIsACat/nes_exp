@@ -47,7 +47,7 @@ def ensure_network(config: lib.Config) -> None:
         lib.log(SCRIPT, f"created network {name}")
 
 
-def wait_until_ready(config: lib.Config, timeout_seconds: float = 90.0) -> None:
+def wait_until_ready(config: lib.Config, timeout_seconds: float = 180.0) -> None:
     for worker in config.cluster.workers:
         container = container_name(worker.name)
         lib.wait_for(

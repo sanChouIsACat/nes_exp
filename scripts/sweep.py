@@ -181,13 +181,14 @@ def main(argv: list[str] | None = None) -> int:
                     run_args = [sys.executable, "scripts/start.py", "--no-build", "--experiment",
                                 "--replay-speed", str(acceleration), "--replay-max-events", "0",
                                 "--duration", str(args.duration), "--replay-qos", str(args.replay_qos)]
+                    report_path = ROOT / "artifacts" / "report.json"
+                    report_path.unlink(missing_ok=True)
                     sampler = Sampler(); sampler.start()
                     code, run_seconds, run_log = run_cmd(run_args, args.timeout)
                     sampler.stop.set(); sampler.join(timeout=3)
                     if code == 124:
                         cleanup()
                     metrics = sampler.result()
-                    report_path = ROOT / "artifacts" / "report.json"
                     ok = False
                     detail = ""
                     if report_path.is_file():
