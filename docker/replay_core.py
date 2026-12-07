@@ -19,6 +19,7 @@ from __future__ import annotations
 import csv
 import heapq
 import itertools
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,11 +47,34 @@ def _file_events(path: Path, topic: str):
             yield Event(int(row[0]), topic, ",".join(row))
 
 
+def _binary_events(path: Path):
+    with path.open("rb") as stream:
+        magic = stream.read(5)
+        if magic != b"NESB1":
+            raise ValueError(f"bad replay stream {path}")
+        (topic_len,) = struct.unpack("<H", stream.read(2))
+        topic = stream.read(topic_len).decode()
+        while True:
+            header = stream.read(12)
+            if not header:
+                return
+            if len(header) != 12:
+                raise ValueError(f"truncated replay stream {path}")
+            ts_ms, payload_len = struct.unpack("<QI", header)
+            payload = stream.read(payload_len).decode()
+            yield Event(ts_ms, topic, payload)
+
+
 def iter_events(data_dir: Path, series_prefix: str = "acn", session_prefix: str = "acn"):
     """Yields events from all CSV streams in timestamp order without loading them all."""
     streams = []
-    for kind, prefix in (("series", series_prefix), ("sessions", session_prefix), ("tariff", session_prefix)):
-        suffix = "series" if kind == "series" else ("session" if kind == "sessions" else "tariff")
+    binary_series = sorted((data_dir / "series").glob("*.bin"))
+    if binary_series:
+        streams.extend(_binary_events(path) for path in binary_series)
+    else:
+        for path in sorted((data_dir / "series").glob("*.csv")):
+            streams.append(_file_events(path, f"{series_prefix}/{path.stem}/series"))
+    for kind, suffix, prefix in (("sessions", "session", session_prefix), ("tariff", "tariff", session_prefix)):
         for path in sorted((data_dir / kind).glob("*.csv")):
             streams.append(_file_events(path, f"{prefix}/{path.stem}/{suffix}"))
     yield from heapq.merge(*streams, key=lambda event: (event.ts_ms, event.topic))

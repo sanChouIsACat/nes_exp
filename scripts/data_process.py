@@ -32,6 +32,7 @@ import datetime as dt
 import json
 import random
 import shutil
+import struct
 from pathlib import Path
 
 EXP_ROOT = Path(__file__).resolve().parents[1]
@@ -145,7 +146,9 @@ def _fill_charger(charger: str, rows: list[list], sessions: list[list], start_ms
 def process(prepared: Path, output: Path, oversample_ms: int = 0, force: bool = False) -> dict:
     manifest_path = output / "manifest.json"
     if manifest_path.is_file() and not force:
-        return json.loads(manifest_path.read_text(encoding="utf-8"))
+        cached = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if cached.get("seriesFormat") == "binary" and len(list((output / "series").glob("*.bin"))) >= len(cached.get("counts", {})):
+            return cached
 
     source_manifest = json.loads((prepared / "manifest.json").read_text(encoding="utf-8"))
     start_ms = _ms(source_manifest["window"]["start"])
@@ -153,6 +156,7 @@ def process(prepared: Path, output: Path, oversample_ms: int = 0, force: bool = 
     output.mkdir(parents=True, exist_ok=True)
     for name in ("series", "sessions", "tariff"):
         (output / name).mkdir(exist_ok=True)
+    for name in ("sessions", "tariff"):
         for path in (prepared / name).glob("*.csv"):
             shutil.copy2(path, output / name / path.name)
 
@@ -172,10 +176,18 @@ def process(prepared: Path, output: Path, oversample_ms: int = 0, force: bool = 
             session_rows.sort(key=lambda row: row[0])
             output_rows.extend(_interpolate(session_rows, oversample_ms))
         output_rows.sort(key=lambda row: row[0])
-        with (output / "series" / f"{charger}.csv").open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.writer(stream)
-            writer.writerow(HEADER)
-            writer.writerows(output_rows)
+        topic = f"acn/{charger}/series".encode()
+        with (output / "series" / f"{charger}.bin").open("wb") as stream:
+            stream.write(b"NESB1" + struct.pack("<H", len(topic)) + topic)
+            chunk = []
+            for row in output_rows:
+                payload = ",".join(str(value) for value in row).encode()
+                chunk.append(struct.pack("<QI", int(row[0]), len(payload)) + payload)
+                if len(chunk) >= 4096:
+                    stream.write(b"".join(chunk))
+                    chunk.clear()
+            if chunk:
+                stream.write(b"".join(chunk))
         with (output / "sessions" / f"{charger}.csv").open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream)
             writer.writerow(["ts", "charger_id", "session_id", "total_kwh", "start_ms", "end_ms"])
@@ -185,6 +197,7 @@ def process(prepared: Path, output: Path, oversample_ms: int = 0, force: bool = 
     manifest = {
         "source": str(prepared),
         "oversampleMs": oversample_ms,
+        "seriesFormat": "binary",
         "window": source_manifest["window"],
         "counts": counts,
     }
