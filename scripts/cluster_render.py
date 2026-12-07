@@ -121,12 +121,16 @@ def render_compose(config: "lib.Config") -> dict:
     sls = config.sls
     services: dict[str, dict] = {
         "mqtt": {
-            "image": "eclipse-mosquitto:2",
+            "image": runtime.broker_image,
             "container_name": runtime.broker_container,
             "hostname": runtime.broker_host,
             "networks": ["exp"],
             "restart": "no",
-            "configs": [{"source": "mosquitto_conf", "target": "/mosquitto/config/mosquitto.conf"}],
+            **(
+                {"configs": [{"source": "mosquitto_conf", "target": "/mosquitto/config/mosquitto.conf"}]}
+                if "mosquitto" in runtime.broker_image
+                else {"environment": {"EMQX_ALLOW_ANONYMOUS": "true"}}
+            ),
         }
     }
 
@@ -160,7 +164,11 @@ def render_compose(config: "lib.Config") -> dict:
     return {
         "name": "nes-experiments",
         "services": services,
-        "configs": {"mosquitto_conf": {"content": "listener 1883\nallow_anonymous true\nmax_queued_messages 0\n"}},
+        **(
+            {"configs": {"mosquitto_conf": {"content": "listener 1883\nallow_anonymous true\nmax_queued_messages 0\n"}}}
+            if "mosquitto" in runtime.broker_image
+            else {}
+        ),
         "networks": {"exp": {"name": runtime.network, "external": True}},
     }
 
