@@ -121,9 +121,11 @@ class AcnDataTest(unittest.TestCase):
         out = self.root / "prepared"
         (out / "series").mkdir(parents=True)
         (out / "sessions").mkdir()
+        (out / "tariff").mkdir()
         for index in (1, 2):
             (out / "series" / f"charger_{index}.csv").write_text("ts,current_a\n1,2\n", encoding="utf-8")
             (out / "sessions" / f"charger_{index}.csv").write_text("ts,total_kwh\n1,2\n", encoding="utf-8")
+            (out / "tariff" / f"charger_{index}.csv").write_text("ts,price\n1,0.5\n", encoding="utf-8")
         self.assertTrue(acn_data.prepared_dir_ready(out, 2))
         self.assertFalse(acn_data.prepared_dir_ready(out, 3))
         (out / "series" / "charger_2.csv").write_text("", encoding="utf-8")

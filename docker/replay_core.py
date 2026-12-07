@@ -57,6 +57,17 @@ def read_events(data_dir: Path, series_prefix: str = "acn", session_prefix: str 
                 if len(row) != len(header) or not row[0]:
                     continue
                 events.append(Event(int(row[0]), f"{session_prefix}/{charger}/session", _payload(header, row)))
+    for path in sorted((data_dir / "tariff").glob("*.csv")):
+        charger = path.stem
+        with path.open(encoding="utf-8", newline="") as stream:
+            reader = csv.reader(stream)
+            header = next(reader, None)
+            if header is None:
+                continue
+            for row in reader:
+                if len(row) != len(header) or not row[0]:
+                    continue
+                events.append(Event(int(row[0]), f"{session_prefix}/{charger}/tariff", _payload(header, row)))
     events.sort(key=lambda event: (event.ts_ms, event.topic))
     return events
 

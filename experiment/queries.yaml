@@ -8,3 +8,9 @@ groups:
   - {template: compare_20m,     count: 2}   # 8.5
   - {template: normalize_ma,    count: 2}   # 8.6
   - {template: filter_low_current, count: 2} # 8.7
+  - {template: session_reconcile, count: 2} # 8.8
+  - {template: pilot_compliance, count: 2}  # 8.9
+  - {template: peak_coincidence, count: 2}  # 8.10
+  - {template: tou_cost, count: 2}          # 8.11
+  - {template: anomaly_detect, count: 2}    # 8.12
+  - {template: utilization, count: 2}       # 8.13

@@ -152,7 +152,8 @@ def prepared_dir_ready(out_dir: Path, stations: int) -> bool:
     """Idempotency check: every charger already has a non-empty series and sessions file."""
     series = sorted((out_dir / "series").glob("*.csv")) if (out_dir / "series").is_dir() else []
     sessions = sorted((out_dir / "sessions").glob("*.csv")) if (out_dir / "sessions").is_dir() else []
-    if len(series) < stations or len(sessions) < stations:
+    tariffs = sorted((out_dir / "tariff").glob("*.csv")) if (out_dir / "tariff").is_dir() else []
+    if len(series) < stations or len(sessions) < stations or len(tariffs) < stations:
         return False
     for path in series:
         try:
@@ -268,7 +269,7 @@ def prepare(
     selection: list[dict] | None = None,
 ) -> dict:
     manifest_path = out_dir / "manifest.json"
-    if manifest_path.is_file() and not force:
+    if manifest_path.is_file() and not force and (out_dir / "tariff").is_dir():
         cached = json.loads(manifest_path.read_text(encoding="utf-8"))
         window = cached.get("window") or {}
         same_shape = (
@@ -284,6 +285,7 @@ def prepare(
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "series").mkdir(exist_ok=True)
     (out_dir / "sessions").mkdir(exist_ok=True)
+    (out_dir / "tariff").mkdir(exist_ok=True)
 
     selected_stations = set(binding.values()) if binding else None
     session_files = []
@@ -350,6 +352,29 @@ def prepare(
             writer.writerow(["ts", "charger_id", "session_id", "total_kwh", "start_ms", "end_ms"])
             writer.writerows(session_rows)
         counts[charger] = {"station": station, "sessions": len(session_rows), "seriesRows": len(series_rows)}
+
+    # Time-of-use tariff stream: one row per 15 minutes and charger (price per kWh).
+    for charger, station in binding.items():
+        rows = []
+        cursor = start.replace(minute=(start.minute // 15) * 15, second=0, microsecond=0)
+        if cursor < start:
+            cursor += dt.timedelta(minutes=15)
+        while cursor < end:
+            hour = cursor.hour
+            if hour < 8:
+                price = 0.30
+            elif hour < 17:
+                price = 0.60
+            elif hour < 22:
+                price = 1.20
+            else:
+                price = 0.50
+            rows.append([_to_ms(cursor), charger, price])
+            cursor += dt.timedelta(minutes=15)
+        with (out_dir / "tariff" / f"{charger}.csv").open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["ts", "charger_id", "price_per_kwh"])
+            writer.writerows(rows)
 
     manifest = {
         "site": site,

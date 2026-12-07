@@ -41,6 +41,21 @@ EXP_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_QUERIES = EXP_ROOT / "experiment" / "queries.yaml"
 
 # Series source schema produced by the loader/replay container.
+SESSION_SCHEMA: tuple[tuple[str, str], ...] = (
+    ("ts", "UINT64"),
+    ("charger_id", "VARSIZED"),
+    ("session_id", "VARSIZED"),
+    ("total_kwh", "FLOAT64"),
+    ("start_ms", "UINT64"),
+    ("end_ms", "UINT64"),
+)
+
+TARIFF_SCHEMA: tuple[tuple[str, str], ...] = (
+    ("ts", "UINT64"),
+    ("charger_id", "VARSIZED"),
+    ("price_per_kwh", "FLOAT64"),
+)
+
 SERIES_SCHEMA: tuple[tuple[str, str], ...] = (
     ("ts", "UINT64"),
     ("charger_id", "VARSIZED"),
@@ -133,6 +148,77 @@ def filter_low_current(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
     )
 
 
+def session_reconcile(series: str, session: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        "SELECT series_session, max_energy, total_kwh, max_energy - total_kwh AS energy_delta FROM "
+        f"(SELECT session_id AS series_session, MAX(energy_kwh) AS max_energy, start AS series_start FROM {series} "
+        "WINDOW TUMBLING(ts, SIZE 1 DAYS) GROUP BY session_id) "
+        "INNER JOIN "
+        f"(SELECT session_id AS session_session, MAX(total_kwh) AS total_kwh, start AS session_start FROM {session} "
+        "WINDOW TUMBLING(ts, SIZE 1 DAYS) GROUP BY session_id) "
+        "ON series_session = session_session "
+        "WINDOW TUMBLING(series_start, session_start, SIZE 1 DAYS) "
+        "HAVING max_energy - total_kwh > 0.05 * total_kwh OR total_kwh - max_energy > 0.05 * total_kwh INTO {sink};",
+        (("series_session", "VARSIZED"), ("max_energy", "FLOAT64"), ("total_kwh", "FLOAT64"), ("energy_delta", "FLOAT64")),
+    )
+
+
+def pilot_compliance(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        f"SELECT start, AVG(current_a) AS actual, AVG(pilot_a) AS requested, "
+        f"AVG(current_a) / AVG(pilot_a) AS ratio FROM {source} "
+        "WINDOW SLIDING(ts, SIZE 10 MINUTES, ADVANCE BY 1 MINUTES) "
+        "HAVING ratio < 0.8 INTO {sink};",
+        (("start", "UINT64 NOT NULL"), ("actual", "FLOAT64"), ("requested", "FLOAT64"), ("ratio", "FLOAT64")),
+    )
+
+
+def peak_coincidence(source_a: str, source_b: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        "SELECT start_a, demand_a, demand_b FROM "
+        f"(SELECT start AS start_a, SUM(power_kw) AS demand_a FROM {source_a} "
+        "WINDOW TUMBLING(ts, SIZE 20 MINUTES)) "
+        "INNER JOIN "
+        f"(SELECT start AS start_b, SUM(power_kw) AS demand_b FROM {source_b} "
+        "WINDOW TUMBLING(ts, SIZE 20 MINUTES)) "
+        "ON start_a = start_b "
+        "WINDOW TUMBLING(start_a, start_b, SIZE 20 MINUTES) "
+        "HAVING demand_a > 30 AND demand_b > 30 INTO {sink};",
+        (("start_a", "UINT64 NOT NULL"), ("demand_a", "FLOAT64"), ("demand_b", "FLOAT64")),
+    )
+
+
+def tou_cost(series: str, tariff: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        "SELECT window_start AS start, energy_kwh, price, energy_kwh * price AS cost FROM "
+        f"(SELECT start AS window_start, AVG(power_kw) * 0.25 AS energy_kwh FROM {series} "
+        "WINDOW TUMBLING(ts, SIZE 15 MINUTES)) "
+        "INNER JOIN "
+        f"(SELECT ts AS tariff_ts, price_per_kwh AS price FROM {tariff}) "
+        "ON window_start = tariff_ts "
+        "WINDOW TUMBLING(window_start, tariff_ts, SIZE 15 MINUTES) INTO {sink};",
+        (("start", "UINT64 NOT NULL"), ("energy_kwh", "FLOAT64"), ("price", "FLOAT64"), ("cost", "FLOAT64")),
+    )
+
+
+def anomaly_detect(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        f"SELECT session_id, COUNT(session_id) AS anomalies, MAX(current_a) AS max_current FROM {source} "
+        "WHERE current_a > pilot_a * 1.1 OR voltage_v < 200 OR voltage_v > 240 "
+        "WINDOW TUMBLING(ts, SIZE 1 HOURS) GROUP BY session_id INTO {sink};",
+        (("session_id", "VARSIZED"), ("anomalies", "UINT64 NOT NULL"), ("max_current", "FLOAT64")),
+    )
+
+
+def utilization(source: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        f"SELECT start, COUNT(current_a) AS samples, AVG(current_a) AS avg_current, "
+        f"AVG(current_a / pilot_a) AS utilization FROM {source} "
+        "WINDOW TUMBLING(ts, SIZE 1 HOURS) INTO {sink};",
+        (("start", "UINT64 NOT NULL"), ("samples", "UINT64 NOT NULL"), ("avg_current", "FLOAT64"), ("utilization", "FLOAT64")),
+    )
+
+
 TEMPLATES = {
     "agg_current_5m": ("agg", 5),
     "agg_current_10m": ("agg", 10),
@@ -141,6 +227,12 @@ TEMPLATES = {
     "compare_20m": ("pair", None),
     "normalize_ma": ("single", None),
     "filter_low_current": ("single", None),
+    "session_reconcile": ("session_join", None),
+    "pilot_compliance": ("single", None),
+    "peak_coincidence": ("pair", None),
+    "tou_cost": ("tariff_join", None),
+    "anomaly_detect": ("single", None),
+    "utilization": ("single", None),
 }
 
 
@@ -154,6 +246,12 @@ def _window_template(name: str):
         return filter_low_current
     if name == "session_total":
         return session_total
+    if name == "pilot_compliance":
+        return pilot_compliance
+    if name == "anomaly_detect":
+        return anomaly_detect
+    if name == "utilization":
+        return utilization
     return None
 
 
@@ -165,12 +263,7 @@ def assemble(
     instance_offset: int = 0,
     namespace: str | None = None,
 ) -> list[AssembledQuery]:
-    """Assembles `count` concrete queries of one template over the given chargers (random, seeded).
-
-    With `namespace` set, every query instance gets its own logical source names
-    (`series_<template>_<instance>_<charger>` / `session_...`), so several queries can subscribe to the same ACN
-    topic with distinct MQTT client IDs.
-    """
+    """Assembles concrete queries over the given chargers (random, seeded)."""
 
     def source_name(kind: str, charger: str, instance: int) -> str:
         token = charger.replace("-", "_")
@@ -189,38 +282,40 @@ def assemble(
     if kind == "pair":
         pairs = list(itertools.permutations(chargers, 2))
         if not pairs:
-            raise ValueError("compare_20m needs at least two chargers")
-        if count <= len(pairs):
-            picks = rng.sample(pairs, count)
-        else:
-            picks = [pairs[rng.randrange(len(pairs))] for _ in range(count)]
+            raise ValueError(f"{template} needs at least two chargers")
+        picks = rng.sample(pairs, count) if count <= len(pairs) else [pairs[rng.randrange(len(pairs))] for _ in range(count)]
         for offset, (a, b) in enumerate(picks):
             instance = instance_offset + offset
             names = (source_name("series", a, instance), source_name("series", b, instance))
-            sql, schema = compare_20m(names[0], names[1])
+            sql, schema = peak_coincidence(names[0], names[1]) if template == "peak_coincidence" else compare_20m(names[0], names[1])
             sql = sql.replace("{sink}", f"sink_{template}_{instance}")
-            queries.append(
-                AssembledQuery(template, instance, (a, b), sql, schema, f"{template}_{instance}", names, ("series", "series"))
-            )
+            queries.append(AssembledQuery(template, instance, (a, b), sql, schema, f"{template}_{instance}", names, ("series", "series")))
         return queries
 
-    if count <= len(chargers):
-        picks = rng.sample(chargers, count)
-    else:
-        picks = [chargers[rng.randrange(len(chargers))] for _ in range(count)]
+    picks = rng.sample(chargers, count) if count <= len(chargers) else [chargers[rng.randrange(len(chargers))] for _ in range(count)]
     for offset, charger in enumerate(picks):
         instance = instance_offset + offset
         sink = f"sink_{template}_{instance}"
-        name = source_name("series", charger, instance)
-        if template == "session_total":
-            sql, schema = session_total(name)
-            sql = sql.replace("{charger}", charger.replace("-", "_")).replace("{sink}", sink)
-        else:
-            sql, schema = _window_template(template)(name)
+        series = source_name("series", charger, instance)
+        if template == "session_reconcile":
+            session = source_name("session", charger, instance)
+            sql, schema = session_reconcile(series, session)
             sql = sql.replace("{sink}", sink)
-        queries.append(
-            AssembledQuery(template, instance, (charger,), sql, schema, f"{template}_{instance}", (name,), ("series",))
-        )
+            names, kinds = (series, session), ("series", "session")
+        elif template == "tou_cost":
+            tariff = source_name("tariff", charger, instance)
+            sql, schema = tou_cost(series, tariff)
+            sql = sql.replace("{sink}", sink)
+            names, kinds = (series, tariff), ("series", "tariff")
+        elif template == "session_total":
+            sql, schema = session_total(series)
+            sql = sql.replace("{charger}", charger.replace("-", "_")).replace("{sink}", sink)
+            names, kinds = (series,), ("series",)
+        else:
+            sql, schema = _window_template(template)(series)
+            sql = sql.replace("{sink}", sink)
+            names, kinds = (series,), ("series",)
+        queries.append(AssembledQuery(template, instance, (charger,), sql, schema, f"{template}_{instance}", names, kinds))
     return queries
 
 

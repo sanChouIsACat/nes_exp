@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from cluster_model import Cluster, Link, Resources, Sink, Source, Worker
 from experiment_topology import Network
-from query_templates import AssembledQuery, SERIES_SCHEMA
+from query_templates import AssembledQuery, SERIES_SCHEMA, SESSION_SCHEMA, TARIFF_SCHEMA
 
 BROKER_PLACEHOLDER = "{broker}"
 
@@ -64,6 +64,7 @@ def build_cluster(
 
     sources: dict[str, list[Source]] = {name: [] for name in workers}
     sinks: dict[str, list[Sink]] = {name: [] for name in workers}
+    schemas = {"series": SERIES_SCHEMA, "session": SESSION_SCHEMA, "tariff": TARIFF_SCHEMA}
     for query in queries:
         for source_name, charger, kind in zip(query.source_names, query.sources, query.source_kinds):
             if charger not in workers:
@@ -72,7 +73,7 @@ def build_cluster(
                 Source(
                     name=source_name,
                     type="MQTT",
-                    schema=SERIES_SCHEMA,
+                    schema=schemas[kind],
                     parser={"type": "CSV", "field_delimiter": ","},
                     config={
                         "server_uri": BROKER_PLACEHOLDER,
