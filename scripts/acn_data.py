@@ -135,6 +135,85 @@ def clone_static(cache: Path, site: str, folder: str) -> Path:
     return repo / sparse_path
 
 
+
+
+def clone_lazy(cache: Path, site: str) -> Path:
+    """Partial clone without checkout: trees only, blobs are fetched for the selected sessions on demand."""
+    repo = cache / "ACN-Data-Static"
+    if not (repo / ".git").exists():
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "clone", "--depth", "1", "--filter=blob:none", "--no-checkout", REPO_URL, str(repo)],
+            check=True,
+        )
+    return repo
+
+
+def folder_session_paths(repo: Path, site: str, folder: str) -> list[str]:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "HEAD", f"time series data/{site}/{folder}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return [line for line in result.stdout.splitlines() if line.endswith(".csv.gz")]
+
+
+def index_window(paths: list[str], start: dt.datetime, end: dt.datetime) -> dict[str, list[str]]:
+    """stationID -> all session files whose start timestamp falls in [start, end)."""
+    index: dict[str, list[str]] = {}
+    for path in paths:
+        try:
+            station, _, session_start = parse_file_name(Path(path))
+        except ValueError:
+            continue
+        if start <= session_start < end:
+            index.setdefault(station, []).append(path)
+    return index
+
+
+def select_sessions(
+    folders: list[tuple[str, dict[str, list[str]]]],
+    stations: int,
+    selection: str = "busiest",
+) -> tuple[dict[str, str], list[tuple[str, str, list[str]]]]:
+    """Fills `stations` chargers from the ordered folders.
+
+    Each folder contributes its busiest (or lexicographic) stations until the requested A is reached; the remaining
+    chargers come from the next folder. Raises when the folders together do not have enough distinct stations.
+    """
+    binding: dict[str, str] = {}
+    picked: list[tuple[str, str, list[str]]] = []
+    seen: set[str] = set()
+    next_charger = 1
+    for folder, index in folders:
+        order = sorted(index, key=(lambda station: (-len(index[station]), station)) if selection == "busiest" else (lambda station: station))
+        for station in order:
+            if next_charger > stations:
+                break
+            if station in seen:
+                continue
+            seen.add(station)
+            binding[f"charger_{next_charger}"] = station
+            picked.append((folder, station, index[station]))
+            next_charger += 1
+        if next_charger > stations:
+            break
+    if next_charger <= stations:
+        raise ValueError(
+            f"requested {stations} stations but the folders only provide {next_charger - 1} distinct stationIDs"
+        )
+    return binding, picked
+
+
+def materialize(repo: Path, picked: list[tuple[str, str, list[str]]]) -> list[Path]:
+    """Fetches only the selected session blobs and checks them out (partial clone on-demand)."""
+    paths = [path for _, _, files in picked for path in files]
+    for start in range(0, len(paths), 200):
+        chunk = paths[start : start + 200]
+        subprocess.run(["git", "-C", str(repo), "checkout", "HEAD", "--", *chunk], check=True)
+    return [repo / path for path in paths]
+
 def prepare(
     files: list[Path],
     out_dir: Path,
@@ -144,6 +223,9 @@ def prepare(
     site: str,
     folder: str,
     force: bool = False,
+    binding: dict[str, str] | None = None,
+    folders: list[str] | None = None,
+    selection: list[dict] | None = None,
 ) -> dict:
     manifest_path = out_dir / "manifest.json"
     if manifest_path.is_file() and not force:
@@ -163,11 +245,14 @@ def prepare(
     (out_dir / "series").mkdir(exist_ok=True)
     (out_dir / "sessions").mkdir(exist_ok=True)
 
+    selected_stations = set(binding.values()) if binding else None
     session_files = []
     for path in sorted(files):
         try:
             station, session_id, session_start = parse_file_name(path)
         except ValueError:
+            continue
+        if selected_stations is not None and station not in selected_stations:
             continue
         if session_start >= end:
             continue
@@ -177,7 +262,8 @@ def prepare(
             continue
         session_files.append((path, station, session_id, session_start, rows))
 
-    binding = bind_stations([station for _, station, _, _, _ in session_files], stations)
+    if binding is None:
+        binding = bind_stations([station for _, station, _, _, _ in session_files], stations)
     by_station: dict[str, list[tuple]] = {station: [] for station in binding.values()}
     for item in session_files:
         by_station.setdefault(item[1], []).append(item)
@@ -231,6 +317,8 @@ def prepare(
         "window": {"start": start.strftime(WINDOW_FORMAT), "end": end.strftime(WINDOW_FORMAT)},
         "stations": stations,
         "binding": binding,
+        "folders": folders or [folder],
+        "selection": selection or [],
         "counts": counts,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

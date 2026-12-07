@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import signal
 import sys
 from pathlib import Path
@@ -40,6 +41,7 @@ import experiment_definition
 import lib
 import run as runner
 import yaml
+from experiment_topology import resolve_stations
 
 SCRIPT = "start"
 
@@ -57,7 +59,11 @@ def install_signal_handlers() -> None:
 
 
 def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
-    """Stage 2: downloads (sparse clone) and slices the ACN data, reusing the cached manifest when possible."""
+    """Stage 2: fetch only the window's sessions, fill A from the ordered folders, and slice them.
+
+    `stations: auto` means up to `max_stations`; the first folder contributes its busiest stations and the remaining
+    chargers come from the next folder(s). A prepared directory is reused when its manifest still matches.
+    """
     if args.replay_data:
         lib.log(SCRIPT, f"using the prepared data given by --replay-data: {args.replay_data}")
         return args.replay_data
@@ -66,27 +72,76 @@ def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
         return None
     topology = yaml.safe_load(topology_path.read_text(encoding="utf-8"))
     data = topology.get("data") or {}
-    site = str(data.get("site", "office_01"))
-    folder = str(data.get("folder", "Parking_Lot_01"))
+    site = str(data.get("site", "caltech"))
+    folders = [str(folder) for folder in (data.get("folders") or [data.get("folder", "California_Garage_01")])]
     start = dt.datetime.strptime(str(data.get("start", "2019-10-02T18:00:00Z")), "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=dt.timezone.utc
     )
     days = int(data.get("window_days", 15))
     end = start + dt.timedelta(days=days)
+    stations = resolve_stations(topology)
+    selection_mode = str(topology.get("station_selection", "busiest"))
     output = (
         config.exp_root
         / "data"
         / "acn"
         / "prepared"
-        / f"{site}-{folder}-{start.strftime('%Y%m%d-%H%M')}-{days}d-a{int(topology['stations'])}"
+        / f"{site}-{'+'.join(folders)}-{start.strftime('%Y%m%d-%H%M')}-{days}d-a{stations}"
     )
+
+    # Reuse the prepared slice without touching git when the shape already matches.
+    manifest_path = output / "manifest.json"
+    if manifest_path.is_file() and not args.force_download:
+        cached = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (
+            int(cached.get("stations", -1)) == stations
+            and cached.get("site") == site
+            and cached.get("folders") == folders
+            and (cached.get("window") or {}).get("start") == start.strftime("%Y-%m-%dT%H:%M:%SZ")
+            and (cached.get("window") or {}).get("end") == end.strftime("%Y-%m-%dT%H:%M:%SZ")
+        ):
+            lib.log(SCRIPT, f"reusing prepared data at {output}")
+            return str(output)
+
     if args.data_files:
         source = Path(args.data_files)
+        files = sorted(source.glob("*.csv.gz"))
+        lib.log(SCRIPT, f"preparing {len(files)} files from --data-files {source} (no folder fallback)")
+        manifest = acn_data.prepare(files, output, stations, start, end, site, folders[0], args.force_download)
     else:
-        source = acn_data.clone_static(config.exp_root / "data" / "acn", site, folder)
-    files = sorted(source.glob("*.csv.gz"))
-    lib.log(SCRIPT, f"preparing {len(files)} ACN sessions from {source} -> {output}")
-    manifest = acn_data.prepare(files, output, int(topology["stations"]), start, end, site, folder, args.force_download)
+        repo = acn_data.clone_lazy(config.exp_root / "data" / "acn", site)
+        indexed = []
+        for folder in folders:
+            paths = acn_data.folder_session_paths(repo, site, folder)
+            index = acn_data.index_window(paths, start, end)
+            indexed.append((folder, index))
+            lib.log(
+                SCRIPT,
+                f"{folder}: {sum(len(files) for files in index.values())} sessions across {len(index)} stations",
+            )
+        binding, picked = acn_data.select_sessions(indexed, stations, selection_mode)
+        files = acn_data.materialize(repo, picked)
+        selection = [
+            {"folder": folder, "station": station, "charger": f"charger_{index + 1}", "sessions": len(session_files)}
+            for index, (folder, station, session_files) in enumerate(picked)
+        ]
+        lib.log(
+            SCRIPT,
+            "selected " + ", ".join(f"{entry['charger']}={entry['station']}({entry['sessions']})" for entry in selection),
+        )
+        manifest = acn_data.prepare(
+            files,
+            output,
+            stations,
+            start,
+            end,
+            site,
+            folders[0],
+            args.force_download,
+            binding=binding,
+            folders=folders,
+            selection=selection,
+        )
     lib.log(
         SCRIPT,
         "prepared " + ", ".join(f"{charger}:{counts['sessions']} sessions/{counts['seriesRows']} rows" for charger, counts in manifest["counts"].items()),

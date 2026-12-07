@@ -160,7 +160,7 @@ The experiment is defined by three orthogonal YAML files and run with `--experim
 
 | File | Contents |
 |---|---|
-| `experiment/topology.yaml` | `stations` (A), `cars_per_station` (B), `edge_nodes` (C), `cloud_nodes` (D), `sink_cloud`, and the ACN `data` block (`site`, `folder`, `start`, `window_days`, `acceleration`) |
+| `experiment/topology.yaml` | `stations` (A: a number or `auto`), `max_stations` (the auto cap), `station_selection` (`busiest`/`lexicographic`), `cars_per_station` (B), `edge_nodes` (C), `cloud_nodes` (D), `sink_cloud`, and the ACN `data` block (`site`, `folders`, `start`, `window_days`, `acceleration`) |
 | `experiment/specs.yaml` | charger spec set E, car spec set F, edge spec G, cloud spec H (CPU, memory GB, up/down Mbps), `alpha`, `capacity_memory_fraction`, and the uniform operator demand `operator_demand.compute` (F_o, NES compute units) / `operator_demand.memory_bytes` (M_o, bytes; 0 = no memory constraint) |
 | `experiment/queries.yaml` | query groups: template name + instance count (`count`), plus the assembler seed |
 
@@ -212,7 +212,7 @@ for 2021 sessions and no sessions after 2021-09. The default is therefore:
 ```yaml
 data:
   site: office_01
-  folder: Parking_Lot_01
+  folders: [California_Garage_01, California_Garage_02]
   source: static
   start: "2019-10-02T18:00:00Z"
   window_days: 15

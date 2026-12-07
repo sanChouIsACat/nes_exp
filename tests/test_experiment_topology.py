@@ -41,6 +41,10 @@ class EdgeRangeTest(unittest.TestCase):
         self.assertEqual(edge_ranges(5, 2), [(1, 2), (3, 5)])
         self.assertEqual(edge_ranges(3, 3), [(1, 1), (2, 2), (3, 3)])
 
+    def test_auto_stations_uses_max_stations(self) -> None:
+        self.assertEqual(topology.resolve_stations({"stations": "auto", "max_stations": 5}), 5)
+        self.assertEqual(topology.resolve_stations({"stations": 3}), 3)
+
     def test_more_edges_than_stations_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             edge_ranges(2, 3)

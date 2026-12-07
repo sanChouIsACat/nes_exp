@@ -2,7 +2,9 @@
 seed: 1
 
 # Layer sizes (the variables from the experiment description).
-stations: 2            # A
+stations: auto         # A: explicit number, or auto = up to max_stations
+max_stations: 8        # resource cap used when stations: auto
+station_selection: busiest  # busiest first, then lexicographic for ties
 cars_per_station: 1    # B
 edge_nodes: 1          # C  (must be <= stations)
 cloud_nodes: 1         # D
@@ -10,8 +12,8 @@ sink_cloud: 1          # cloudComputing_<k> that hosts the query sinks
 
 # ACN-Data binding: stations are bound to stationIDs sorted lexicographically and reused cyclically.
 data:
-  site: office_01
-  folder: Parking_Lot_01
+  site: caltech
+  folders: [California_Garage_01, California_Garage_02]
   source: static       # static snapshot (the only source with per-sample time series)
   start: "2019-10-02T18:00:00Z"   # 2024 data does not exist; latest ACN data is 2021-09
   window_days: 15

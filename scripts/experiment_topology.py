@@ -116,6 +116,14 @@ class Network:
             raise ValueError("the flow graph contains a cycle")
 
 
+def resolve_stations(topology: dict) -> int:
+    """Explicit A, or `auto` meaning up to `max_stations` (the data selector fills the rest from the fallback folders)."""
+    value = topology.get("stations", 1)
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return int(topology.get("max_stations", 8))
+    return int(value)
+
+
 def load(path_topology: Path = DEFAULT_TOPOLOGY, path_specs: Path = DEFAULT_SPECS) -> tuple[dict, dict]:
     topology = yaml.safe_load(path_topology.read_text(encoding="utf-8"))
     specs = yaml.safe_load(path_specs.read_text(encoding="utf-8"))
@@ -142,7 +150,7 @@ def edge_ranges(stations: int, edge_nodes: int) -> list[tuple[int, int]]:
 
 
 def build_network(topology: dict, specs: dict) -> Network:
-    stations = int(topology["stations"])
+    stations = resolve_stations(topology)
     cars = int(topology["cars_per_station"])
     edge_nodes = int(topology["edge_nodes"])
     cloud_nodes = int(topology["cloud_nodes"])

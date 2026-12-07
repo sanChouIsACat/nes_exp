@@ -41,6 +41,23 @@ def write_session(path: Path, start: dt.datetime, minutes: int) -> None:
         csv.writer(stream).writerows(rows)
 
 
+class StationSelectionTest(unittest.TestCase):
+    def test_busiest_first_and_fill_from_the_next_folder(self) -> None:
+        first = {"s1": ["a", "b", "c"], "s2": ["d"], "s3": ["e", "f"]}
+        second = {"s4": ["g", "h", "i", "j"], "s5": ["k"]}
+        binding, picked = acn_data.select_sessions([("f1", first), ("f2", second)], 4, "busiest")
+        self.assertEqual(binding, {"charger_1": "s1", "charger_2": "s3", "charger_3": "s2", "charger_4": "s4"})
+        self.assertEqual([(folder, station) for folder, station, _ in picked], [("f1", "s1"), ("f1", "s3"), ("f1", "s2"), ("f2", "s4")])
+
+    def test_shortage_is_an_error(self) -> None:
+        with self.assertRaises(ValueError):
+            acn_data.select_sessions([("f1", {"s1": ["a"]})], 2, "busiest")
+
+    def test_lexicographic_selection(self) -> None:
+        binding, _ = acn_data.select_sessions([("f1", {"b": ["1"], "a": ["2", "3"]})], 2, "lexicographic")
+        self.assertEqual(binding, {"charger_1": "a", "charger_2": "b"})
+
+
 class AcnDataTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
