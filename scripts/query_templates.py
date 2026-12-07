@@ -315,7 +315,8 @@ def assemble(
             sql, schema = _window_template(template)(series)
             sql = sql.replace("{sink}", sink)
             names, kinds = (series,), ("series",)
-        queries.append(AssembledQuery(template, instance, (charger,), sql, schema, f"{template}_{instance}", names, kinds))
+        query_sources = (charger, charger) if template in {"session_reconcile", "tou_cost"} else (charger,)
+        queries.append(AssembledQuery(template, instance, query_sources, sql, schema, f"{template}_{instance}", names, kinds))
     return queries
 
 
