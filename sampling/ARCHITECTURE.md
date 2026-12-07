@@ -1,0 +1,48 @@
+# Architecture bottleneck and changes
+
+## Diagnosis (A16, count=8, acceleration=2000, oversample=1000 ms)
+
+Per-container `docker stats` during replay:
+
+| container | CPU |
+|---|---:|
+| nes-exp-mqtt (Mosquitto) | **97.76% (one core saturated)** |
+| nes-exp-replay | 65.32% |
+| charger-* workers | 19–32% |
+| edge/cloud workers | mostly below 20% |
+
+Host: **83.8% average / 96.8% peak**, 21.2 GiB.
+
+The workers are not the bottleneck. The single-threaded Mosquitto broker is saturated,
+and the single replay publisher is the second serial stage. This is why raising
+acceleration from 1000 to 2000 only moved average CPU from 80.7% to 83.8%.
+
+## What was changed
+
+No kernel code, data schema or experiment parameters were changed. Harness/runtime changes:
+
+1. **Idle filling and oversampling** (`scripts/data_process.py`)
+   - default gap filling with fresh synthetic session ids and truncated donor curves;
+   - `--oversample-ms` linear interpolation;
+   - `--skip-processing`.
+2. **Binary replay stream** (`data_process.py`, `docker/replay_core.py`)
+   - processed series are `NESB1` length-prefixed binary records, not CSV;
+   - replay reads them sequentially; processed series dir dropped from 4.3 to 2.3 GiB.
+3. **Streaming replay** (`docker/replay.py`, `replay_core.py`)
+   - `heapq.merge` over per-file generators; no full 20M-row list in memory.
+4. **Sharded replay option** (`--replay-shards N`, default 1)
+   - optional parallel publishers, each filtering its charger subset;
+   - default remains one publisher because 4 shards caused a host memory spike in the
+     A16 test.
+5. **Monitoring** (`scripts/monitor.py`)
+   - samples host CPU/memory and per-container `docker stats` into a CSV.
+6. **Broker experiment**
+   - EMQX 5.8.0 was tried as a multi-threaded broker; its A16 result was worse
+     (71.9% average, 26.8 GiB) and it was reverted. Mosquitto remains the default.
+
+## Remaining bottleneck
+
+To get a stable ~100% average, the broker must be sharded: run several Mosquitto
+instances, assign chargers/queries to brokers, run one replay publisher per broker,
+and one subscriber per broker. That change was **not completed**; the best validated
+configuration is still one Mosquitto with 83.8% average / 96.8% peak.
