@@ -120,7 +120,7 @@ def run_cmd(args: list[str], timeout: float) -> tuple[int, float, str]:
 
 
 def cleanup() -> None:
-    subprocess.run([sys.executable, "scripts/cleanup.py"], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    subprocess.run([sys.executable, "scripts/cleanup.py"], cwd=ROOT, capture_output=True, text=True, timeout=60)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -179,7 +179,8 @@ def main(argv: list[str] | None = None) -> int:
                     sampler = Sampler(); sampler.start()
                     code, run_seconds, run_log = run_cmd(run_args, args.timeout)
                     sampler.stop.set(); sampler.join(timeout=3)
-                    cleanup()
+                    if code == 124:
+                        cleanup()
                     metrics = sampler.result()
                     report_path = ROOT / "artifacts" / "report.json"
                     ok = False

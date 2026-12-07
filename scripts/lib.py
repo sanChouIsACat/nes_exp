@@ -119,6 +119,10 @@ def load_config(nes_repo: str | None = None, experiment=None) -> Config:
     """Builds the experiment from `cluster.py` (or the given experiment definition); `--nes-repo` can point elsewhere."""
     if experiment is None:
         experiment = cluster_definition.build_experiment()
+    if os.environ.get("NES_DISABLE_SLS") == "1":
+        experiment = replace(
+            experiment, config=replace(experiment.config, sls=replace(experiment.config.sls, enabled=False))
+        )
     if nes_repo:
         experiment = replace(
             experiment, config=replace(experiment.config, runtime=replace(experiment.config.runtime, nes_repo=Path(nes_repo)))
