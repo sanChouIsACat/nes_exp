@@ -180,7 +180,7 @@ def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
         topology_path = config.exp_root / "experiment" / "topology.yaml"
         topology = yaml.safe_load(topology_path.read_text(encoding="utf-8")) if topology_path.is_file() else {}
         replay_speed = float((topology.get("data") or {}).get("acceleration", 60))
-    return runner.run(config, duration, rate, replay_data, replay_speed, args.replay_max_events)
+    return runner.run(config, duration, rate, replay_data, replay_speed, args.replay_max_events, args.replay_qos)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -208,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--replay-speed", type=float, help="event-time acceleration (default: data.acceleration, else 60)")
     parser.add_argument("--replay-max-events", type=int, default=0)
+    parser.add_argument("--replay-qos", type=int, default=1, choices=(0, 1))
     args = parser.parse_args(argv)
 
     experiment = experiment_definition.build_experiment() if args.experiment else None

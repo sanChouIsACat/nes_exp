@@ -51,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     client = mqtt.Client(client_id="acn-replay")
+    client.max_inflight_messages_set(0)
     client.connect(args.broker, args.port, keepalive=60)
     client.loop_start()
 
@@ -73,12 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         delay = target - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        info = client.publish(event.topic, event.payload, qos=args.qos)
-        if args.qos > 0:
-            try:
-                info.wait_for_publish(timeout=5)
-            except RuntimeError:
-                pass
+        client.publish(event.topic, event.payload, qos=args.qos)
         published += 1
         if published % 5000 == 0:
             print(f"replayed {published}/{len(events)} events", flush=True)

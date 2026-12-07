@@ -70,13 +70,13 @@ def start_subscriber(config: lib.Config, topics: list[str]) -> None:
     lib.log(SCRIPT, f"subscribed to {', '.join(topics)}")
 
 
-def start_replay(config: lib.Config, data: str, speed: float, max_events: int) -> None:
+def start_replay(config: lib.Config, data: str, speed: float, max_events: int, qos: int = 1) -> None:
     lib.remove_container(REPLAY)
     lib.docker(
         "run", "-d", "--name", REPLAY, "--network", config.runtime.network,
         "-v", f"{data}:/data:ro",
         "nes-exp-replay:local", "--data", "/data", "--broker", config.runtime.broker_host,
-        "--speed", str(speed), "--max-events", str(max_events), capture=True,
+        "--speed", str(speed), "--max-events", str(max_events), "--qos", str(qos), capture=True,
     )
     lib.log(SCRIPT, f"replaying {data} at {speed:g}x (max events: {max_events or 'all'})")
 
@@ -392,7 +392,7 @@ def verify(config: lib.Config, query_ids: list[str], sink_messages: int, summary
     ]
 
 
-def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0) -> dict:
+def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0, replay_qos: int = 1) -> dict:
     cluster = config.cluster
     require_environment(config, cluster)
     lib.ensure_directories(config)
@@ -405,7 +405,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     start_subscriber(config, output_topics)
     query_ids, query_output = submit_query(config)
     if replay_data:
-        start_replay(config, replay_data, replay_speed, replay_max_events)
+        start_replay(config, replay_data, replay_speed, replay_max_events, replay_qos)
     else:
         start_publisher(config, rate, input_topics)
 
@@ -479,6 +479,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replay-data", help="prepared ACN directory to replay instead of the synthetic publisher")
     parser.add_argument("--replay-speed", type=float, default=600.0)
     parser.add_argument("--replay-max-events", type=int, default=0)
+    parser.add_argument("--replay-qos", type=int, default=1, choices=(0, 1))
     args = parser.parse_args(argv)
 
     experiment = experiment_definition.build_experiment() if args.experiment else None
@@ -486,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     duration = args.duration if args.duration is not None else config.workload.duration_seconds
     rate = args.rate if args.rate is not None else config.workload.publish_rate
 
-    report = run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events)
+    report = run(config, duration, rate, args.replay_data, args.replay_speed, args.replay_max_events, args.replay_qos)
     return 0 if report["ok"] else 1
 
 
