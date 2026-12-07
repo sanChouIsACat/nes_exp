@@ -83,7 +83,7 @@ class Runtime:
     build_dir: str = "cmake-build-debug"
     dev_image: str = "nebulastream/nes-development:local"
     runtime_image: str = "nes-exp-runtime:local"
-    broker_image: str = "emqx/emqx:5.8.0"
+    broker_image: str = "eclipse-mosquitto:2"
     logtail_image: str = "registry.cn-hangzhou.aliyuncs.com/log-service/logtail:latest"
     apt_mirror: str = "http://mirrors.aliyun.com/ubuntu"
     network: str = "nes-exp-net"
