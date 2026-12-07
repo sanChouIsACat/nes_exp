@@ -42,6 +42,9 @@ def render_topology(config: "lib.Config") -> dict:
     cluster = config.cluster
     coordinator = config.coordinator
     broker = config.runtime.broker_host
+
+    def broker_for(placeholder: str | None) -> str:
+        return (placeholder or "{broker}").replace("{broker}", broker)
     sinks = []
     logical = []
     physical = []
@@ -55,7 +58,7 @@ def render_topology(config: "lib.Config") -> dict:
                     "host": f"{worker.name}:{GRPC_PORT}",
                     "schema": schema_to_yaml(sink.schema),
                     "type": sink.type,
-                    "config": {key: _expand(value, broker) for key, value in sink.config.items()},
+                    "config": {key: _expand(value, broker_for(sink.broker)) for key, value in sink.config.items()},
                 }
             )
         for source in worker.sources:
@@ -66,7 +69,7 @@ def render_topology(config: "lib.Config") -> dict:
                     "host": f"{worker.name}:{GRPC_PORT}",
                     "parser_config": dict(source.parser),
                     "type": source.type,
-                    "source_config": {key: _expand(value, broker) for key, value in source.config.items()},
+                    "source_config": {key: _expand(value, broker_for(source.broker)) for key, value in source.config.items()},
                 }
             )
         downstream = [
@@ -119,11 +122,14 @@ def render_compose(config: "lib.Config") -> dict:
     cluster = config.cluster
     runtime = config.runtime
     sls = config.sls
-    services: dict[str, dict] = {
-        "mqtt": {
+    services: dict[str, dict] = {}
+    for index in range(runtime.broker_count):
+        name = runtime.broker_container if runtime.broker_count == 1 else f"{runtime.broker_container}-{index}"
+        host = runtime.broker_host if runtime.broker_count == 1 else f"{runtime.broker_host}-{index}"
+        services[f"mqtt-{index}"] = {
             "image": runtime.broker_image,
-            "container_name": runtime.broker_container,
-            "hostname": runtime.broker_host,
+            "container_name": name,
+            "hostname": host,
             "networks": ["exp"],
             "restart": "no",
             **(
@@ -132,7 +138,7 @@ def render_compose(config: "lib.Config") -> dict:
                 else {"environment": {"EMQX_ALLOW_ANONYMOUS": "true"}}
             ),
         }
-    }
+    broker_names = [f"mqtt-{index}" for index in range(runtime.broker_count)]
 
     for ordinal, worker in enumerate(cluster.workers, start=1):
         services[worker.name] = {
@@ -157,7 +163,7 @@ def render_compose(config: "lib.Config") -> dict:
             "stop_grace_period": "30s",
             "cap_add": ["NET_ADMIN"],
             "volumes": [f"${{SPOOL_DIR}}/{worker.name}:{SPOOL_ROOT}/{worker.name}"],
-            "depends_on": ["mqtt"],
+            "depends_on": broker_names,
             "command": worker_command(worker, ordinal),
         }
 

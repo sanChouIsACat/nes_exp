@@ -26,6 +26,11 @@ from experiment_topology import Network
 from query_templates import AssembledQuery, SERIES_SCHEMA, SESSION_SCHEMA, TARIFF_SCHEMA
 
 BROKER_PLACEHOLDER = "{broker}"
+BROKER_COUNT = 4
+
+
+def broker_uri(index: int, count: int) -> str:
+    return BROKER_PLACEHOLDER if count == 1 else f"{BROKER_PLACEHOLDER}-{index}"
 
 
 def _worker(node) -> Worker:
@@ -59,6 +64,7 @@ def build_cluster(
     broker: str = BROKER_PLACEHOLDER,
     sink_node: str | None = None,
     operator_demand: dict | None = None,
+    broker_count: int = BROKER_COUNT,
 ) -> Cluster:
     workers = {node.name: _worker(node) for node in network.nodes}
 
@@ -69,6 +75,7 @@ def build_cluster(
         for source_name, charger, kind in zip(query.source_names, query.sources, query.source_kinds):
             if charger not in workers:
                 raise ValueError(f"query {query.template}_{query.instance} references unknown charger {charger}")
+            charger_index = sorted(workers).index(charger)
             sources[charger].append(
                 Source(
                     name=source_name,
@@ -81,9 +88,11 @@ def build_cluster(
                         "client_id": source_name,
                         "qos": 1,
                     },
+                    broker=broker_uri(charger_index % broker_count, broker_count),
                 )
             )
         sink_worker = sink_node or f"cloudcomputing-{network.sink_cloud}"
+        sink_broker = broker_uri(sorted(workers).index(query.sources[0]) % broker_count, broker_count)
         sinks[sink_worker].append(
             Sink(
                 name=f"sink_{query.template}_{query.instance}",
@@ -96,6 +105,7 @@ def build_cluster(
                     "client_id": f"sink_{query.template}_{query.instance}",
                     "qos": 1,
                 },
+                broker=sink_broker,
             )
         )
 

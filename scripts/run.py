@@ -51,24 +51,51 @@ CLI = "nes-exp-cli"
 QUERY_ID_PATTERN = re.compile(r"^[a-z]+_[a-z]+_\d+$")
 REPLAY = "nes-exp-replay"
 REPLAY_NAMES: list[str] = []
+SUBSCRIBER_NAMES: list[str] = []
+
+
+def broker_name(config: lib.Config, index: int) -> str:
+    return config.runtime.broker_container if config.runtime.broker_count == 1 else f"{config.runtime.broker_container}-{index}"
+
+
+def broker_host(config: lib.Config, index: int) -> str:
+    return config.runtime.broker_host if config.runtime.broker_count == 1 else f"{config.runtime.broker_host}-{index}"
 
 
 def require_environment(config: lib.Config, cluster) -> None:
-    names = [f"nes-exp-{worker.name}" for worker in cluster.workers] + [config.runtime.broker_container]
+    names = [f"nes-exp-{worker.name}" for worker in cluster.workers] + [
+        broker_name(config, index) for index in range(config.runtime.broker_count)
+    ]
     missing = [name for name in names if lib.container_state(name) != "running"]
     if missing:
         raise SystemExit(f"environment is not up (missing {missing}); run env.py up first")
 
 
-def start_subscriber(config: lib.Config, topics: list[str]) -> None:
-    lib.remove_container(SUBSCRIBER)
-    arguments = ["run", "-d", "--name", SUBSCRIBER, "--network", config.runtime.network, "eclipse-mosquitto:2"]
-    arguments += ["mosquitto_sub", "-h", config.runtime.broker_host]
-    for topic in topics:
-        arguments += ["-t", topic]
-    arguments.append("-v")
-    lib.docker(*arguments, capture=True)
-    lib.log(SCRIPT, f"subscribed to {', '.join(topics)}")
+def start_subscriber(config: lib.Config, topics: list[str] | None = None) -> None:
+    """Starts one subscriber per broker, with the sink topics that belong to that broker."""
+    global SUBSCRIBER_NAMES
+    SUBSCRIBER_NAMES = []
+    groups: dict[int, list[str]] = {index: [] for index in range(config.runtime.broker_count)}
+    for worker in config.cluster.workers:
+        for sink in worker.sinks:
+            if sink.broker:
+                index = int(sink.broker.rsplit("-", 1)[-1])
+            else:
+                index = 0
+            groups.setdefault(index, []).append(sink.config["topic"])
+    for index, group in groups.items():
+        if not group:
+            continue
+        name = SUBSCRIBER if config.runtime.broker_count == 1 else f"{SUBSCRIBER}-{index}"
+        SUBSCRIBER_NAMES.append(name)
+        lib.remove_container(name)
+        arguments = ["run", "-d", "--name", name, "--network", config.runtime.network, "eclipse-mosquitto:2"]
+        arguments += ["mosquitto_sub", "-h", broker_host(config, index)]
+        for topic in group:
+            arguments += ["-t", topic]
+        arguments.append("-v")
+        lib.docker(*arguments, capture=True)
+        lib.log(SCRIPT, f"subscribed to {len(group)} topics on {broker_host(config, index)}")
 
 
 def _replay_chargers(config: lib.Config) -> list[str]:
@@ -80,16 +107,17 @@ def start_replay(config: lib.Config, data: str, speed: float, max_events: int, q
     global REPLAY_NAMES
     REPLAY_NAMES = []
     chargers = _replay_chargers(config)
-    shards = max(1, min(shards, len(chargers)))
+    shards = max(config.runtime.broker_count, min(shards or config.runtime.broker_count, len(chargers)))
     groups = [chargers[index::shards] for index in range(shards)]
     for index, group in enumerate(groups):
+        group_broker = broker_name(config, chargers.index(group[0]) % config.runtime.broker_count)
         name = REPLAY if shards == 1 else f"{REPLAY}-{index}"
         REPLAY_NAMES.append(name)
         lib.remove_container(name)
         lib.docker(
             "run", "-d", "--name", name, "--network", config.runtime.network,
             "-v", f"{data}:/data:ro",
-            "nes-exp-replay:local", "--data", "/data", "--broker", config.runtime.broker_host,
+            "nes-exp-replay:local", "--data", "/data", "--broker", broker_host(config, chargers.index(group[0]) % config.runtime.broker_count),
             "--speed", str(speed), "--max-events", str(max_events), "--qos", str(qos),
             "--chargers", ",".join(group), capture=True,
         )
@@ -220,7 +248,7 @@ def stop_query(config: lib.Config, query_id: str) -> None:
 
 def collect_logs(config: lib.Config, query_output: str, cluster) -> dict[str, str]:
     logs = {"cli": query_output}
-    for name in (SUBSCRIBER, PUBLISHER, *REPLAY_NAMES):
+    for name in (*SUBSCRIBER_NAMES, PUBLISHER, *REPLAY_NAMES):
         result = lib.docker("logs", name, check=False, capture=True)
         logs[name] = (result.stdout or "") + (result.stderr or "")
         lib.remove_container(name)
@@ -420,7 +448,14 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     start_subscriber(config, output_topics)
     query_ids, query_output = submit_query(config)
     if replay_data:
-        start_replay(config, replay_data, replay_speed, replay_max_events, replay_qos, replay_shards)
+        start_replay(
+            config,
+            replay_data,
+            replay_speed,
+            replay_max_events,
+            replay_qos,
+            replay_shards or config.runtime.broker_count,
+        )
     else:
         start_publisher(config, rate, input_topics)
 
@@ -495,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replay-speed", type=float, default=600.0)
     parser.add_argument("--replay-max-events", type=int, default=0)
     parser.add_argument("--replay-qos", type=int, default=1, choices=(0, 1))
-    parser.add_argument("--replay-shards", type=int, default=1)
+    parser.add_argument("--replay-shards", type=int, default=0)
     args = parser.parse_args(argv)
 
     experiment = experiment_definition.build_experiment() if args.experiment else None
