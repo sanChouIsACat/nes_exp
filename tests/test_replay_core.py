@@ -57,7 +57,7 @@ class ReplayCoreTest(unittest.TestCase):
 
     def test_schedule_caps_and_validates_speed(self) -> None:
         events = replay_core.read_events(self.root)
-        self.assertEqual(len(replay_core.schedule(events, speed=600, max_events=2)), 2)
+        self.assertEqual(len(list(replay_core.schedule(events, speed=600, max_events=2))), 2)
         with self.assertRaises(ValueError):
             replay_core.schedule(events, speed=0)
 

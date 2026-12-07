@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import csv
+import heapq
+import itertools
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,49 +34,37 @@ def _payload(header: list[str], row: list[str]) -> str:
     return ",".join(row)
 
 
+def _file_events(path: Path, topic: str):
+    with path.open(encoding="utf-8", newline="") as stream:
+        reader = csv.reader(stream)
+        header = next(reader, None)
+        if header is None:
+            return
+        for row in reader:
+            if len(row) != len(header) or not row[0]:
+                continue
+            yield Event(int(row[0]), topic, ",".join(row))
+
+
+def iter_events(data_dir: Path, series_prefix: str = "acn", session_prefix: str = "acn"):
+    """Yields events from all CSV streams in timestamp order without loading them all."""
+    streams = []
+    for kind, prefix in (("series", series_prefix), ("sessions", session_prefix), ("tariff", session_prefix)):
+        suffix = "series" if kind == "series" else ("session" if kind == "sessions" else "tariff")
+        for path in sorted((data_dir / kind).glob("*.csv")):
+            streams.append(_file_events(path, f"{prefix}/{path.stem}/{suffix}"))
+    yield from heapq.merge(*streams, key=lambda event: (event.ts_ms, event.topic))
+
+
 def read_events(data_dir: Path, series_prefix: str = "acn", session_prefix: str = "acn") -> list[Event]:
-    """Reads prepared series/session CSVs into events sorted by timestamp."""
-    events: list[Event] = []
-    for path in sorted((data_dir / "series").glob("*.csv")):
-        charger = path.stem
-        with path.open(encoding="utf-8", newline="") as stream:
-            reader = csv.reader(stream)
-            header = next(reader, None)
-            if header is None:
-                continue
-            for row in reader:
-                if len(row) != len(header) or not row[0]:
-                    continue
-                events.append(Event(int(row[0]), f"{series_prefix}/{charger}/series", _payload(header, row)))
-    for path in sorted((data_dir / "sessions").glob("*.csv")):
-        charger = path.stem
-        with path.open(encoding="utf-8", newline="") as stream:
-            reader = csv.reader(stream)
-            header = next(reader, None)
-            if header is None:
-                continue
-            for row in reader:
-                if len(row) != len(header) or not row[0]:
-                    continue
-                events.append(Event(int(row[0]), f"{session_prefix}/{charger}/session", _payload(header, row)))
-    for path in sorted((data_dir / "tariff").glob("*.csv")):
-        charger = path.stem
-        with path.open(encoding="utf-8", newline="") as stream:
-            reader = csv.reader(stream)
-            header = next(reader, None)
-            if header is None:
-                continue
-            for row in reader:
-                if len(row) != len(header) or not row[0]:
-                    continue
-                events.append(Event(int(row[0]), f"{session_prefix}/{charger}/tariff", _payload(header, row)))
-    events.sort(key=lambda event: (event.ts_ms, event.topic))
-    return events
+    """Compatibility helper; replay uses `iter_events` to keep memory bounded."""
+    return list(iter_events(data_dir, series_prefix, session_prefix))
 
 
-def schedule(events: list[Event], speed: float, max_events: int = 0) -> list[Event]:
-    """Applies the acceleration and the optional cap; the caller sleeps between consecutive events."""
+def schedule(events, speed: float, max_events: int = 0):
+    """Applies the optional cap; the caller sleeps between consecutive events."""
     if speed <= 0:
         raise ValueError("speed must be positive")
-    selected = events[:max_events] if max_events > 0 else events
-    return list(selected)
+    if max_events > 0:
+        return itertools.islice(events, max_events)
+    return iter(events)

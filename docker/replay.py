@@ -25,6 +25,7 @@ The container mounts the prepared directory (`data/acn/prepared`) read-only and 
 from __future__ import annotations
 
 import argparse
+import itertools
 import signal
 import sys
 import time
@@ -32,7 +33,7 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
-from replay_core import read_events, schedule
+from replay_core import iter_events, schedule
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,8 +46,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--qos", type=int, default=1)
     args = parser.parse_args(argv)
 
-    events = schedule(read_events(args.data), args.speed, args.max_events)
-    if not events:
+    events = schedule(iter_events(args.data), args.speed, args.max_events)
+    try:
+        first_event = next(events)
+    except StopIteration:
         print("no events to replay", file=sys.stderr)
         return 1
 
@@ -64,10 +67,10 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, handle)
     signal.signal(signal.SIGTERM, handle)
 
-    start_event = events[0].ts_ms
+    start_event = first_event.ts_ms
     start_wall = time.monotonic()
     published = 0
-    for event in events:
+    for event in itertools.chain([first_event], events):
         if stop:
             break
         target = start_wall + (event.ts_ms - start_event) / 1000.0 / args.speed
@@ -77,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         client.publish(event.topic, event.payload, qos=args.qos)
         published += 1
         if published % 5000 == 0:
-            print(f"replayed {published}/{len(events)} events", flush=True)
+            print(f"replayed {published} events", flush=True)
 
     client.loop_stop()
     client.disconnect()
