@@ -125,10 +125,8 @@ def prepare_data(config: lib.Config, args: argparse.Namespace) -> str | None:
             {"folder": folder, "station": station, "charger": f"charger_{index + 1}", "sessions": len(session_files)}
             for index, (folder, station, session_files) in enumerate(picked)
         ]
-        lib.log(
-            SCRIPT,
-            "selected " + ", ".join(f"{entry['charger']}={entry['station']}({entry['sessions']})" for entry in selection),
-        )
+        shown = ", ".join(f"{entry['charger']}={entry['station']}({entry['sessions']})" for entry in selection[:8])
+        lib.log(SCRIPT, f"selected {len(selection)} chargers: {shown}{' ...' if len(selection) > 8 else ''}")
         manifest = acn_data.prepare(
             files,
             output,

@@ -179,36 +179,29 @@ def select_sessions(
 ) -> tuple[dict[str, str], list[tuple[str, str, list[str]]]]:
     """Fills `stations` chargers from the ordered folders.
 
-    Each folder contributes its busiest (or lexicographic) stations until the requested A is reached; the remaining
-    chargers come from the next folder. Raises when the folders together do not have enough distinct stations.
+    The first folder contributes its busiest (or lexicographic) stations; the next folder fills the remainder. When
+    the folders together have fewer distinct stationIDs than A, the available stations are reused cyclically, so
+    several chargers can replay the same station's data (allowed by the experiment design).
     """
-    binding: dict[str, str] = {}
-    picked: list[tuple[str, str, list[str]]] = []
+    available: list[tuple[str, str, list[str]]] = []
     seen: set[str] = set()
-    next_charger = 1
     for folder, index in folders:
         order = sorted(index, key=(lambda station: (-len(index[station]), station)) if selection == "busiest" else (lambda station: station))
         for station in order:
-            if next_charger > stations:
-                break
             if station in seen:
                 continue
             seen.add(station)
-            binding[f"charger_{next_charger}"] = station
-            picked.append((folder, station, index[station]))
-            next_charger += 1
-        if next_charger > stations:
-            break
-    if next_charger <= stations:
-        raise ValueError(
-            f"requested {stations} stations but the folders only provide {next_charger - 1} distinct stationIDs"
-        )
+            available.append((folder, station, index[station]))
+    if not available:
+        raise ValueError("no stations with sessions in the configured folders/window")
+    picked = [available[index % len(available)] for index in range(stations)]
+    binding = {f"charger_{index}": folder_station[1] for index, folder_station in enumerate(picked, start=1)}
     return binding, picked
 
 
 def materialize(repo: Path, picked: list[tuple[str, str, list[str]]]) -> list[Path]:
     """Fetches only the selected session blobs and checks them out (partial clone on-demand)."""
-    paths = [path for _, _, files in picked for path in files]
+    paths = list(dict.fromkeys(path for _, _, files in picked for path in files))
     for start in range(0, len(paths), 200):
         chunk = paths[start : start + 200]
         subprocess.run(["git", "-C", str(repo), "checkout", "HEAD", "--", *chunk], check=True)

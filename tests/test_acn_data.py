@@ -49,9 +49,11 @@ class StationSelectionTest(unittest.TestCase):
         self.assertEqual(binding, {"charger_1": "s1", "charger_2": "s3", "charger_3": "s2", "charger_4": "s4"})
         self.assertEqual([(folder, station) for folder, station, _ in picked], [("f1", "s1"), ("f1", "s3"), ("f1", "s2"), ("f2", "s4")])
 
-    def test_shortage_is_an_error(self) -> None:
-        with self.assertRaises(ValueError):
-            acn_data.select_sessions([("f1", {"s1": ["a"]})], 2, "busiest")
+    def test_stations_are_reused_when_A_exceeds_the_available_ids(self) -> None:
+        binding, picked = acn_data.select_sessions([("f1", {"s1": ["a"], "s2": ["b"]})], 5, "busiest")
+        self.assertEqual(list(binding.values()), ["s1", "s2", "s1", "s2", "s1"])
+        self.assertEqual(len(picked), 5)
+        self.assertEqual([station for _, station, _ in picked], ["s1", "s2", "s1", "s2", "s1"])
 
     def test_lexicographic_selection(self) -> None:
         binding, _ = acn_data.select_sessions([("f1", {"b": ["1"], "a": ["2", "3"]})], 2, "lexicographic")
