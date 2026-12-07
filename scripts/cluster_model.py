@@ -41,6 +41,8 @@ class Resources:
 
     cpus: float = 4.0
     mem_limit: str = "4g"
+    # Relative CPU weight used when containers contend. None = derive from cpus (1024 per CPU).
+    cpu_shares: int | None = None
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,10 @@ class Cluster:
 
 
 def _validate_worker(worker: Worker) -> None:
+    if worker.resources.cpus <= 0:
+        raise ValueError(f"worker {worker.name}: cpus must be positive")
+    if worker.resources.cpu_shares is not None and worker.resources.cpu_shares < 2:
+        raise ValueError(f"worker {worker.name}: cpu_shares must be >= 2")
     if not worker.name or not worker.name.replace("-", "").replace("_", "").isalnum():
         raise ValueError(f"invalid worker name {worker.name!r}; use letters, digits and '-'")
     if worker.node_kind not in VALID_NODE_KINDS:

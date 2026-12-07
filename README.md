@@ -177,6 +177,19 @@ cloudcomputing-k -> cloudcomputing-<sink>
 Worker names use **hyphens**, not underscores: NES rejects `car_1_1` with `invalid hostname`. A directed edge
 `u -> v` gets `min(u.up_mbps, v.down_mbps)`; the same value is written to the topology and used by the `tc` shaping.
 
+### CPU limits and proportional shares
+
+Each worker service gets both:
+
+- `cpus`: the absolute cgroup quota (`cpu.max`), from the device spec;
+- `cpu_shares`: a proportional weight, derived automatically as `1024 * cpus` (or the explicit
+  `Resources.cpu_shares`).
+
+The shares make contention roughly proportional even when several containers run on the same host (e.g. 4:2:16
+becomes 4096:2048:16384). They are only a **relative** weight: with no contention a container may still use up to its
+`cpus` quota. For the absolute ratios to match the model, the host must have at least `sum(cpus)` cores; otherwise
+all containers compete for fewer cores and the nominal quotas cannot be delivered.
+
 ### Four-stage pipeline
 
 `start.py --experiment` runs:

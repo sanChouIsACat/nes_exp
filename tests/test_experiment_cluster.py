@@ -71,6 +71,14 @@ class ExperimentClusterTest(unittest.TestCase):
         self.assertEqual(cluster.optimizer["operator_compute_demand"], 2)
         self.assertEqual(cluster.optimizer["operator_memory_demand"], 1048576)
 
+    def test_cpu_shares_are_proportional_to_cpus(self) -> None:
+        from cluster_render import shares_for_cpus
+
+        self.assertEqual(shares_for_cpus(1), 1024)
+        self.assertEqual(shares_for_cpus(2), 2048)
+        self.assertEqual(shares_for_cpus(10), 10240)
+        self.assertEqual(shares_for_cpus(0.5), 512)
+
     def test_fractional_operator_demand_is_rejected(self) -> None:
         queries = assemble("agg_current_5m", 1, self.chargers, seed=1, namespace="n")
         with self.assertRaises(ValueError):

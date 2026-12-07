@@ -106,6 +106,11 @@ def render_topology(config: "lib.Config") -> dict:
     }
 
 
+def shares_for_cpus(cpus: float) -> int:
+    """Proportional cgroup CPU weight: 1024 per CPU, clamped to Docker's minimum of 2."""
+    return max(2, int(round(float(cpus) * 1024)))
+
+
 def _expand(value: str, broker: str) -> str:
     return value.replace("{broker}", broker) if isinstance(value, str) else value
 
@@ -143,6 +148,7 @@ def render_compose(config: "lib.Config") -> dict:
                 "NODE_ID": worker.name,
             },
             "cpus": str(worker.resources.cpus),
+            "cpu_shares": worker.resources.cpu_shares or shares_for_cpus(worker.resources.cpus),
             "mem_limit": worker.resources.mem_limit,
             "stop_grace_period": "30s",
             "cap_add": ["NET_ADMIN"],
