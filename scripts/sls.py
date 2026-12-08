@@ -235,14 +235,37 @@ def ensure_node(config: lib.Config, log_client, node: str, experiment_id: str) -
             topicFormat="none",
             tailExisted=True,
         )
-        try:
-            log_client.create_logtail_config(project, detail)
-        except Exception:  # noqa: BLE001 - already exists, refresh it
-            log_client.update_logtail_config(project, detail)
-        try:
-            log_client.apply_config_to_machine_group(project, name, group)
-        except Exception as error:  # noqa: BLE001 - applying twice is fine
-            lib.log(SCRIPT, f"apply {name} left as is ({str(error)[:90]})")
+        last_error: Exception | None = None
+        for attempt in range(6):
+            try:
+                log_client.create_logtail_config(project, detail)
+                last_error = None
+                break
+            except Exception as error:  # noqa: BLE001 - already exists or SLS is eventually consistent
+                last_error = error
+                try:
+                    log_client.update_logtail_config(project, detail)
+                    last_error = None
+                    break
+                except Exception as update_error:  # noqa: BLE001
+                    last_error = update_error
+                    time.sleep(2.0 + attempt)
+        if last_error is not None:
+            raise last_error
+
+        applied = False
+        for attempt in range(6):
+            try:
+                log_client.apply_config_to_machine_group(project, name, group)
+                applied = True
+                break
+            except Exception as error:  # noqa: BLE001 - race after create
+                if attempt == 5:
+                    lib.log(SCRIPT, f"apply {name} left as is ({str(error)[:90]})")
+                    break
+                time.sleep(2.0 + attempt)
+        if applied:
+            lib.log(SCRIPT, f"applied {name}")
     lib.log(SCRIPT, f"configured {len(SCHEMAS)} configs for {group} (experiment {experiment_id})")
 
 
