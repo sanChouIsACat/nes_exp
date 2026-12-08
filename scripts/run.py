@@ -80,7 +80,7 @@ def start_subscriber(config: lib.Config, topics: list[str] | None = None) -> Non
     groups: dict[int, list[str]] = {index: [] for index in range(config.runtime.broker_count)}
     for worker in config.cluster.workers:
         for sink in worker.sinks:
-            if sink.broker:
+            if sink.broker and sink.broker != "{broker}":
                 index = int(sink.broker.rsplit("-", 1)[-1])
             else:
                 index = 0
