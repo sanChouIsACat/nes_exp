@@ -204,6 +204,22 @@ def container_state(name: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def container_failure(name: str) -> str | None:
+    """Returns a diagnostic string when a container is missing or no longer running."""
+    state = container_state(name)
+    if state == "running":
+        return None
+    if not state:
+        return f"{name}: container missing"
+    inspect = docker(
+        "inspect", "--format", "{{.State.Status}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}}",
+        name, check=False, capture=True,
+    ).stdout.strip()
+    logs = docker("logs", "--tail", "20", name, check=False, capture=True)
+    tail = ((logs.stdout or "") + (logs.stderr or ""))[-1200:]
+    return f"{name}: {inspect}\n{tail}"
+
+
 def container_ip(name: str) -> str:
     result = docker("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name, check=False, capture=True)
     return (result.stdout or "").strip()

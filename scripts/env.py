@@ -48,14 +48,19 @@ def ensure_network(config: lib.Config) -> None:
 
 
 def wait_until_ready(config: lib.Config, timeout_seconds: float = 180.0) -> None:
-    for worker in config.cluster.workers:
-        container = container_name(worker.name)
-        lib.wait_for(
-            lambda container=container: lib.log_contains(container, "Server listening"),
-            timeout_seconds,
-            f"{container} to listen for queries",
-        )
-        lib.log(SCRIPT, f"{container} is up")
+    deadline = time.monotonic() + timeout_seconds
+    workers = [container_name(worker.name) for worker in config.cluster.workers]
+    while time.monotonic() < deadline:
+        for container in workers:
+            failure = lib.container_failure(container)
+            if failure:
+                raise SystemExit(f"worker died while starting:\n{failure}")
+        if all(lib.log_contains(container, "Server listening") for container in workers):
+            for container in workers:
+                lib.log(SCRIPT, f"{container} is up")
+            return
+        time.sleep(1)
+    raise TimeoutError(f"timed out after {timeout_seconds:.0f}s waiting for workers")
 
 
 def apply_shaping(config: lib.Config) -> None:

@@ -284,6 +284,37 @@ def collect_logs(config: lib.Config, query_output: str, cluster) -> dict[str, st
     return logs
 
 
+def wait_with_health(config: lib.Config, duration: float, cluster) -> None:
+    """Sleeps for the run, but fails immediately if a worker or broker dies."""
+    deadline = time.monotonic() + duration
+    watched = [f"nes-exp-{worker.name}" for worker in cluster.workers]
+    watched += [broker_name(config, index) for index in range(config.runtime.broker_count)]
+    while time.monotonic() < deadline:
+        for name in watched:
+            failure = lib.container_failure(name)
+            if failure:
+                raise SystemExit(f"container died during run:\n{failure}")
+        time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+
+
+def rolling_sink_hashes(subscriber_log: str, topics: list[str]) -> dict:
+    """Per-topic chained SHA-256 over received sink payloads, plus a global chain."""
+    per_topic = {topic: "0" * 64 for topic in topics}
+    global_hash = "0" * 64
+    counts = {topic: 0 for topic in topics}
+    for line in subscriber_log.splitlines():
+        topic = next((candidate for candidate in topics if line.startswith(candidate + " ")), None)
+        if topic is None:
+            continue
+        payload = line[len(topic):].strip()
+        if not payload or payload == "(null)":
+            continue
+        per_topic[topic] = hashlib.sha256((per_topic[topic] + payload).encode()).hexdigest()
+        global_hash = hashlib.sha256((global_hash + payload).encode()).hexdigest()
+        counts[topic] += 1
+    return {"perTopic": per_topic, "global": global_hash, "counts": counts}
+
+
 def count_sink_messages(subscriber_log: str, topics: list[str]) -> int:
     """Counts non-empty payloads; the CSV sink also emits an empty marker message."""
     count = 0
@@ -486,7 +517,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
         start_publisher(config, rate, input_topics)
 
     lib.log(SCRIPT, f"running for {duration:g}s")
-    time.sleep(duration)
+    wait_with_health(config, duration, cluster)
 
     for query_id in query_ids:
         stop_query(config, query_id)
@@ -503,6 +534,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
     subscriber_log = "\n".join(logs.get(name, "") for name in SUBSCRIBER_NAMES)
     sink_messages = count_sink_messages(subscriber_log, output_topics)
     sink_counts = sink_messages_by_topic(subscriber_log, output_topics)
+    sink_hashes = rolling_sink_hashes(subscriber_log, output_topics)
     summary = summarize(config)
     counts = spool_counts(config)
     checks = verify(config, query_ids, sink_messages, summary, counts, cluster)
@@ -530,6 +562,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
         "durationSeconds": duration,
         "publishRate": rate,
         "sinkMessages": sink_messages,
+        "sinkHashes": sink_hashes,
         "manifest": str(config.artifacts_dir / "manifest.json"),
         "perQuery": stats,
         "spoolCounts": counts,
