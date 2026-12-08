@@ -128,6 +128,7 @@ def render_compose(config: "lib.Config") -> dict:
         host = runtime.broker_host if runtime.broker_count == 1 else f"{runtime.broker_host}-{index}"
         services[f"mqtt-{index}"] = {
             "image": runtime.broker_image,
+            "logging": {"driver": "json-file", "options": {"max-size": "20m", "max-file": "1"}},
             "container_name": name,
             "hostname": host,
             "networks": ["exp"],
@@ -143,6 +144,7 @@ def render_compose(config: "lib.Config") -> dict:
     for ordinal, worker in enumerate(cluster.workers, start=1):
         services[worker.name] = {
             "image": runtime.runtime_image,
+            "logging": {"driver": "json-file", "options": {"max-size": "30m", "max-file": "1"}},
             "container_name": f"nes-exp-{worker.name}",
             "hostname": worker.name,
             "networks": ["exp"],
