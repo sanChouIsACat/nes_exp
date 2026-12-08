@@ -70,12 +70,13 @@ def build_cluster(
 
     sources: dict[str, list[Source]] = {name: [] for name in workers}
     sinks: dict[str, list[Sink]] = {name: [] for name in workers}
+    charger_names = sorted(name for name in workers if name.startswith("charger-"))
     schemas = {"series": SERIES_SCHEMA, "session": SESSION_SCHEMA, "tariff": TARIFF_SCHEMA}
     for query in queries:
         for source_name, charger, kind in zip(query.source_names, query.sources, query.source_kinds):
             if charger not in workers:
                 raise ValueError(f"query {query.template}_{query.instance} references unknown charger {charger}")
-            charger_index = sorted(workers).index(charger)
+            charger_index = charger_names.index(charger)
             sources[charger].append(
                 Source(
                     name=source_name,
@@ -92,7 +93,7 @@ def build_cluster(
                 )
             )
         sink_worker = sink_node or f"cloudcomputing-{network.sink_cloud}"
-        sink_broker = broker_uri(sorted(workers).index(query.sources[0]) % broker_count, broker_count)
+        sink_broker = broker_uri(charger_names.index(query.sources[0]) % broker_count, broker_count)
         sinks[sink_worker].append(
             Sink(
                 name=f"sink_{query.template}_{query.instance}",
