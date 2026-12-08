@@ -521,9 +521,15 @@ def startup_parameters(config: lib.Config, duration: float, replay_speed: float,
     }
 
 
-def audit_containers() -> list[dict]:
-    """Reports every experiment container and why it exited."""
-    names = lib.docker("ps", "-a", "--filter", "name=nes-exp-", "--format", "{{.Names}}", capture=True).stdout.split()
+def audit_containers(config: lib.Config, cluster) -> list[dict]:
+    """Reports worker/broker containers and why they exited."""
+    allowed = {f"nes-exp-{worker.name}" for worker in cluster.workers}
+    allowed |= {broker_name(config, index) for index in range(config.runtime.broker_count)}
+    names = [
+        name
+        for name in lib.docker("ps", "-a", "--filter", "name=nes-exp-", "--format", "{{.Names}}", capture=True).stdout.split()
+        if name in allowed
+    ]
     result = []
     for name in names:
         raw = lib.docker("inspect", name, capture=True, check=False)
@@ -602,7 +608,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
         sls_result = sls.verify(config, query_ids, experiment_id, started_at)
         sls_result["enabled"] = True
 
-    containers = audit_containers()
+    containers = audit_containers(config, cluster)
     checks = []
     if config.sls.enabled:
         checks.append(
@@ -627,6 +633,7 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
         "runCount": run_count,
         "startedAt": started_iso,
         "finishedAt": now_iso(),
+        "durationSeconds": duration,
         "startupParameters": params,
         "sls": sls_result,
         "containers": containers,
