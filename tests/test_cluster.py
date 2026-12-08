@@ -123,7 +123,7 @@ class RenderTest(unittest.TestCase):
         temp = compose["services"]["temp-1"]
         self.assertEqual(temp["cpus"], "2")
         self.assertEqual(temp["mem_limit"], "2g")
-        self.assertEqual(temp["volumes"], ["${SPOOL_DIR}/temp-1:/var/log/nes-experiments/temp-1"])
+        self.assertIn("${SPOOL_DIR}/temp-1:/var/log/nes-experiments/temp-1", temp["volumes"])
         self.assertEqual(temp["environment"]["NODE_ID"], "temp-1")
         self.assertIn("--worker.energy_coefficient=0.1", temp["command"])
         self.assertIn("--worker.query_engine.number_of_worker_threads=2", temp["command"])

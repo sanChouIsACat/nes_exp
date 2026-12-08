@@ -8,6 +8,10 @@
 # ALIYUN_LOGTAIL_USER_DEFINED_ID.
 set -euo pipefail
 
+# A broken inter-node TCP channel can raise SIGPIPE in the worker; let the
+# worker see EPIPE and handle it instead of exiting with status 141.
+trap '' PIPE
+
 SPOOL_ROOT=/var/log/nes-experiments
 tagger_pid=""
 

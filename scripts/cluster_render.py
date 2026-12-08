@@ -162,7 +162,10 @@ def render_compose(config: "lib.Config") -> dict:
             "mem_limit": worker.resources.mem_limit,
             "stop_grace_period": "30s",
             "cap_add": ["NET_ADMIN"],
-            "volumes": [f"${{SPOOL_DIR}}/{worker.name}:{SPOOL_ROOT}/{worker.name}"],
+            "volumes": [
+                f"${{SPOOL_DIR}}/{worker.name}:{SPOOL_ROOT}/{worker.name}",
+                f"{config.exp_root}/docker/worker-entrypoint.sh:/opt/nes/bin/worker-entrypoint.sh:ro",
+            ],
             "depends_on": broker_names,
             "command": worker_command(worker, ordinal),
         }
