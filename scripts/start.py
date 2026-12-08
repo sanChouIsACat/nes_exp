@@ -236,10 +236,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replay-shards", type=int, default=0)
     parser.add_argument("--query-batch-size", type=int, default=0)
     parser.add_argument("--query-batch-delay", type=float, default=0.5)
+    parser.add_argument("--broker-count", type=int, default=None, help="number of Mosquitto brokers (default: NES_BROKER_COUNT or 1)")
     args = parser.parse_args(argv)
 
-    experiment = experiment_definition.build_experiment() if args.experiment else None
-    config = lib.load_config(args.nes_repo, experiment=experiment)
+    experiment = (
+        experiment_definition.build_experiment(broker_count=args.broker_count) if args.experiment else None
+    )
+    config = lib.load_config(args.nes_repo, experiment=experiment, broker_count=args.broker_count)
     install_signal_handlers()
 
     exit_code = 1

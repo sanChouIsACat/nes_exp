@@ -115,7 +115,7 @@ class Config:
         return os.getgid()
 
 
-def load_config(nes_repo: str | None = None, experiment=None) -> Config:
+def load_config(nes_repo: str | None = None, experiment=None, broker_count: int | None = None) -> Config:
     """Builds the experiment from `cluster.py` (or the given experiment definition); `--nes-repo` can point elsewhere."""
     if experiment is None:
         experiment = cluster_definition.build_experiment()
@@ -123,7 +123,7 @@ def load_config(nes_repo: str | None = None, experiment=None) -> Config:
         experiment = replace(
             experiment, config=replace(experiment.config, sls=replace(experiment.config.sls, enabled=False))
         )
-    broker_count = int(os.environ.get("NES_BROKER_COUNT", "1"))
+    broker_count = broker_count if broker_count is not None else int(os.environ.get("NES_BROKER_COUNT", "1"))
     if broker_count != experiment.config.runtime.broker_count:
         experiment = replace(
             experiment, config=replace(experiment.config, runtime=replace(experiment.config.runtime, broker_count=broker_count))

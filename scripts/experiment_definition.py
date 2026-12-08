@@ -35,7 +35,11 @@ ALL_TEMPLATES = (
 )
 
 
-def build_experiment(templates: tuple[str, ...] | None = None, count: int | None = None) -> Experiment:
+def build_experiment(
+    templates: tuple[str, ...] | None = None,
+    count: int | None = None,
+    broker_count: int | None = None,
+) -> Experiment:
     topology, specs = load()
     network = build_network(topology, specs)
     chargers = [node.name for node in network.nodes if node.role == "charger"]
@@ -50,7 +54,7 @@ def build_experiment(templates: tuple[str, ...] | None = None, count: int | None
         queries.extend(assemble(template, instances, chargers, seed=seed + index, namespace="exp"))
     # MGPA now supports multi-hop placement, so the sinks live on the cloud node and the operators between the
     # charger source and the cloud sink are placed on the car/edge hops.
-    broker_count = int(os.environ.get("NES_BROKER_COUNT", "1"))
+    broker_count = broker_count if broker_count is not None else int(os.environ.get("NES_BROKER_COUNT", "1"))
     cluster = build_cluster(network, queries, operator_demand=specs.get("operator_demand"), broker_count=broker_count)
     return Experiment(
         cluster=cluster,
