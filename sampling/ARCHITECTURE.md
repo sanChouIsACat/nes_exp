@@ -94,3 +94,14 @@ Added a 16 GiB swap file on the 30 GiB host to survive query startup. With
 So the two-broker layout does **not** improve the average; it only moves the
 bottleneck. One broker is still the best measured configuration (83.8% avg /
 96.8% peak).
+
+## Correction: two brokers do not reduce query concurrency
+
+The 45% average in the two-broker run is **not** caused by lower query concurrency. Both replay
+shards were publishing (about 375k events each) and all 104 queries started. The difference is
+host memory pressure: the two-broker run used 25.7 GiB plus ~3 GiB swap, while the single-broker
+run used 21.2 GiB with no swap. With only 1 GiB available, workers stall on memory/swap, so CPU
+cannot stay busy.
+
+A fair two-broker comparison needs more RAM (or fewer/lighter queries). The multi-broker design
+itself keeps the same query count and event stream; it should not lower concurrency.
