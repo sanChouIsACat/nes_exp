@@ -166,8 +166,8 @@ def group_name(config: lib.Config, node: str) -> str:
     return f"{config.sls.group_prefix}{node}"
 
 
-def config_name(config: lib.Config, node: str, kind: str) -> str:
-    return f"{config.sls.config_prefix}{kind}-{node}"
+def config_name(config: lib.Config, kind: str) -> str:
+    return f"{config.sls.config_prefix}{kind}"
 
 
 def with_retries(action, attempts: int = 4, delay: float = 3.0):
@@ -210,8 +210,41 @@ def ensure_logstore(config: lib.Config, log_client, kind: str) -> None:
         lib.log(SCRIPT, f"index of {store} left as is ({str(error)[:90]})")
 
 
-def ensure_node(config: lib.Config, log_client, node: str, experiment_id: str) -> None:
+def ensure_kind_config(config: lib.Config, log_client, kind: str) -> None:
+    """One shared LogTail config per record kind; it matches every node's export directory."""
     from aliyun.log.logtail_config_detail import JsonFileConfigDetail
+
+    project = config.sls.project
+    name = config_name(config, kind)
+    detail = JsonFileConfigDetail(
+        logstoreName=logstore_of(config, kind),
+        configName=name,
+        logPath="/var/log/nes-experiments",
+        filePattern=f"*/export/{kind}.jsonl",
+        maxDepth=2,
+        topicFormat="none",
+        tailExisted=True,
+    )
+    last_error: Exception | None = None
+    for attempt in range(6):
+        try:
+            log_client.create_logtail_config(project, detail)
+            last_error = None
+            break
+        except Exception as error:  # noqa: BLE001 - already exists or eventual consistency
+            last_error = error
+            try:
+                log_client.update_logtail_config(project, detail)
+                last_error = None
+                break
+            except Exception as update_error:  # noqa: BLE001
+                last_error = update_error
+                time.sleep(2.0 + attempt)
+    if last_error is not None:
+        raise last_error
+
+
+def ensure_node(config: lib.Config, log_client, node: str, experiment_id: str) -> None:
     from aliyun.log.machine_group_detail import MachineGroupDetail
 
     project = config.sls.project
@@ -223,56 +256,26 @@ def ensure_node(config: lib.Config, log_client, node: str, experiment_id: str) -
     except Exception:  # noqa: BLE001 - already exists
         log_client.update_machine_group(project, group_detail)
 
-    # One LogTail config per record kind: each kind's files go to that kind's own logstore.
     for kind in SCHEMAS:
-        name = config_name(config, node, kind)
-        detail = JsonFileConfigDetail(
-            logstoreName=logstore_of(config, kind),
-            configName=name,
-            logPath=f"/var/log/nes-experiments/{node}/export",
-            filePattern=f"{kind}.jsonl",
-            maxDepth=1,
-            topicFormat="none",
-            tailExisted=True,
-        )
-        last_error: Exception | None = None
-        for attempt in range(6):
-            try:
-                log_client.create_logtail_config(project, detail)
-                last_error = None
-                break
-            except Exception as error:  # noqa: BLE001 - already exists or SLS is eventually consistent
-                last_error = error
-                try:
-                    log_client.update_logtail_config(project, detail)
-                    last_error = None
-                    break
-                except Exception as update_error:  # noqa: BLE001
-                    last_error = update_error
-                    time.sleep(2.0 + attempt)
-        if last_error is not None:
-            raise last_error
-
-        applied = False
+        name = config_name(config, kind)
         for attempt in range(6):
             try:
                 log_client.apply_config_to_machine_group(project, name, group)
-                applied = True
                 break
-            except Exception as error:  # noqa: BLE001 - race after create
+            except Exception as error:  # noqa: BLE001 - config may still be propagating
                 if attempt == 5:
-                    lib.log(SCRIPT, f"apply {name} left as is ({str(error)[:90]})")
-                    break
-                time.sleep(2.0 + attempt)
-        if applied:
-            lib.log(SCRIPT, f"applied {name}")
-    lib.log(SCRIPT, f"configured {len(SCHEMAS)} configs for {group} (experiment {experiment_id})")
+                    lib.log(SCRIPT, f"apply {name}->{group} left as is ({str(error)[:90]})")
+                else:
+                    time.sleep(2.0)
+    lib.log(SCRIPT, f"configured {len(SCHEMAS)} shared configs for {group} (experiment {experiment_id})")
 
 
 def setup(config: lib.Config, experiment_id: str, nodes: list[str]) -> None:
     log_client = client(config)
     for kind in SCHEMAS:
         with_retries(lambda kind=kind: ensure_logstore(config, log_client, kind))
+    for kind in SCHEMAS:
+        with_retries(lambda kind=kind: ensure_kind_config(config, log_client, kind))
     for node in nodes:
         with_retries(lambda node=node: ensure_node(config, log_client, node, experiment_id))
     lib.log(
@@ -362,11 +365,11 @@ def clean(config: lib.Config, nodes: list[str]) -> None:
             lib.log(SCRIPT, f"deleted {group_name(config, node)}")
         except Exception as error:  # noqa: BLE001 - best effort
             lib.log(SCRIPT, f"could not delete group of {node}: {str(error)[:90]}")
-        for kind in SCHEMAS:
-            try:
-                log_client.delete_logtail_config(project, config_name(config, node, kind))
-            except Exception:  # noqa: BLE001 - best effort
-                pass
+    for kind in SCHEMAS:
+        try:
+            log_client.delete_logtail_config(project, config_name(config, kind))
+        except Exception:  # noqa: BLE001 - best effort
+            pass
 
 
 def main(argv: list[str] | None = None) -> int:
