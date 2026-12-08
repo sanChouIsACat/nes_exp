@@ -219,9 +219,9 @@ def ensure_kind_config(config: lib.Config, log_client, kind: str) -> None:
     detail = JsonFileConfigDetail(
         logstoreName=logstore_of(config, kind),
         configName=name,
-        logPath="/var/log/nes-experiments",
-        filePattern=f"*/export/{kind}.jsonl",
-        maxDepth=2,
+        logPath="/var/log/nes-experiments/*/export",
+        filePattern=f"{kind}.jsonl",
+        maxDepth=1,
         topicFormat="none",
         tailExisted=True,
     )
