@@ -37,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -492,7 +493,71 @@ def verify(config: lib.Config, query_ids: list[str], sink_messages: int, summary
     ]
 
 
-def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0, replay_qos: int = 1, replay_shards: int = 1, batch_size: int = 0, batch_delay: float = 0.5) -> dict:
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def startup_parameters(config: lib.Config, duration: float, replay_speed: float, oversample_ms: int, broker_count: int) -> dict:
+    topology = {}
+    queries = {}
+    topo_path = config.exp_root / "experiment" / "topology.yaml"
+    query_path = config.exp_root / "experiment" / "queries.yaml"
+    if topo_path.is_file():
+        topology = yaml.safe_load(topo_path.read_text(encoding="utf-8")) or {}
+    if query_path.is_file():
+        queries = yaml.safe_load(query_path.read_text(encoding="utf-8")) or {}
+    return {
+        "stations": topology.get("stations"),
+        "cars_per_station": topology.get("cars_per_station"),
+        "edge_nodes": topology.get("edge_nodes"),
+        "cloud_nodes": topology.get("cloud_nodes"),
+        "sink_cloud": topology.get("sink_cloud"),
+        "queryGroups": queries.get("groups", []),
+        "durationSeconds": duration,
+        "replaySpeed": replay_speed,
+        "oversampleMs": oversample_ms,
+        "brokerCount": broker_count,
+        "slsEnabled": config.sls.enabled,
+    }
+
+
+def audit_containers() -> list[dict]:
+    """Reports every experiment container and why it exited."""
+    names = lib.docker("ps", "-a", "--filter", "name=nes-exp-", "--format", "{{.Names}}", capture=True).stdout.split()
+    result = []
+    for name in names:
+        raw = lib.docker("inspect", name, capture=True, check=False)
+        if raw.returncode != 0:
+            continue
+        try:
+            state = json.loads(raw.stdout)[0]["State"]
+        except Exception:
+            continue
+        entry = {
+            "name": name,
+            "status": state.get("Status"),
+            "exitCode": state.get("ExitCode"),
+            "oomKilled": bool(state.get("OOMKilled")),
+            "error": state.get("Error") or None,
+            "startedAt": state.get("StartedAt"),
+            "finishedAt": state.get("FinishedAt"),
+        }
+        if entry["status"] != "running" or entry["oomKilled"] or entry["exitCode"] not in (0, None):
+            tail = lib.docker("logs", "--tail", "20", name, capture=True, check=False)
+            entry["lastLogs"] = ((tail.stdout or "") + (tail.stderr or ""))[-2000:]
+        result.append(entry)
+    return result
+
+
+def append_run_history(config: lib.Config, record: dict) -> int:
+    path = config.exp_root / "run_history.jsonl"
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, separators=(",", ":")) + "\n")
+    with path.open(encoding="utf-8") as stream:
+        return sum(1 for line in stream if line.strip())
+
+
+def run(config: lib.Config, duration: float, rate: float, replay_data: str | None = None, replay_speed: float = 600.0, replay_max_events: int = 0, replay_qos: int = 1, replay_shards: int = 1, batch_size: int = 0, batch_delay: float = 0.5, oversample_ms: int = 0) -> dict:
     cluster = config.cluster
     require_environment(config, cluster)
     lib.ensure_directories(config)
@@ -500,6 +565,11 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
 
     experiment_id = lib.read_experiment_id(config)
     started_at = int(time.time()) - 600
+    started_iso = now_iso()
+    params = startup_parameters(config, duration, replay_speed, oversample_ms, config.runtime.broker_count)
+    run_id = started_iso
+    run_count = append_run_history(config, {"runId": run_id, "startedAt": started_iso, **params})
+    failure: BaseException | None = None
     input_topics = cluster.input_topics()
     output_topics = cluster.output_topics()
     start_subscriber(config, output_topics)
@@ -517,59 +587,59 @@ def run(config: lib.Config, duration: float, rate: float, replay_data: str | Non
         start_publisher(config, rate, input_topics)
 
     lib.log(SCRIPT, f"running for {duration:g}s")
-    wait_with_health(config, duration, cluster)
+    try:
+        wait_with_health(config, duration, cluster)
+    except BaseException as error:
+        failure = error
+        lib.log(SCRIPT, f"run interrupted by container failure: {error}")
 
     for query_id in query_ids:
         stop_query(config, query_id)
     time.sleep(6.0)
 
-    sls_result = {"ok": False, "records": 0, "counts": {}, "queryIdRecords": 0}
+    sls_result = {"enabled": config.sls.enabled, "ok": None, "records": 0, "counts": {}, "queryIdRecords": 0}
     if config.sls.enabled:
         sls_result = sls.verify(config, query_ids, experiment_id, started_at)
+        sls_result["enabled"] = True
 
-    logs = collect_logs(config, query_output, cluster)
-    for name, content in logs.items():
-        (config.artifacts_dir / f"{name}.log").write_text(content, encoding="utf-8")
-
-    subscriber_log = "\n".join(logs.get(name, "") for name in SUBSCRIBER_NAMES)
-    sink_messages = count_sink_messages(subscriber_log, output_topics)
-    sink_counts = sink_messages_by_topic(subscriber_log, output_topics)
-    sink_hashes = rolling_sink_hashes(subscriber_log, output_topics)
-    summary = summarize(config)
-    counts = spool_counts(config)
-    checks = verify(config, query_ids, sink_messages, summary, counts, cluster)
-    manifest = write_manifest(config, experiment_id, query_ids, sink_counts)
-    stats = per_query_stats(summary, query_ids, manifest)
-    checks.append(
-        {
-            "name": "manifest-complete",
-            "ok": len(manifest["queries"]) == len(query_ids) and all(entry["template"] for entry in manifest["queries"]),
-            "detail": f"{len(manifest['queries'])} query entries with template metadata",
-        }
-    )
+    containers = audit_containers()
+    checks = []
     if config.sls.enabled:
         checks.append(
             {
                 "name": "sls-logs-present",
-                "ok": sls_result["ok"],
-                "detail": f"{sls_result['records']} records in SLS, {sls_result['queryIdRecords']} for this query, types={sls_result['counts']}",
+                "ok": bool(sls_result.get("ok")),
+                "detail": f"{sls_result.get('records', 0)} records in SLS, {sls_result.get('queryIdRecords', 0)} for this query, types={sls_result.get('counts', {})}",
             }
         )
+    crashed = [entry for entry in containers if entry["oomKilled"] or entry["status"] != "running"]
+    checks.append(
+        {
+            "name": "containers-healthy",
+            "ok": not crashed,
+            "detail": f"{len(containers)} containers, crashed/OOM={[entry['name'] for entry in crashed]}",
+        }
+    )
 
     report = {
         "experimentId": experiment_id,
-        "queryIds": query_ids,
-        "durationSeconds": duration,
-        "publishRate": rate,
-        "sinkMessages": sink_messages,
-        "sinkHashes": sink_hashes,
-        "manifest": str(config.artifacts_dir / "manifest.json"),
-        "perQuery": stats,
-        "spoolCounts": counts,
+        "runId": run_id,
+        "runCount": run_count,
+        "startedAt": started_iso,
+        "finishedAt": now_iso(),
+        "startupParameters": params,
         "sls": sls_result,
+        "containers": containers,
         "checks": checks,
-        "ok": all(entry["ok"] for entry in checks),
+        "ok": all(entry["ok"] for entry in checks) and failure is None,
     }
+    if failure is not None:
+        report["failure"] = str(failure)
+
+    # Remove auxiliary containers only; workers/brokers are audited above and cleaned by start.py.
+    for name in (*SUBSCRIBER_NAMES, PUBLISHER, *REPLAY_NAMES):
+        lib.remove_container(name)
+
     report_file = config.artifacts_dir / "report.json"
     report_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
 

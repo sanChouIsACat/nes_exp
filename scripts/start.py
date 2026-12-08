@@ -202,6 +202,7 @@ def orchestrate(config: lib.Config, args: argparse.Namespace) -> dict:
         args.replay_shards,
         args.query_batch_size,
         args.query_batch_delay,
+        args.oversample_ms,
     )
 
 
